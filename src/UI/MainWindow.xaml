@@ -1,0 +1,284 @@
+<Window x:Class="Backstage.UI.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ui="clr-namespace:Backstage.UI"
+        Title="Backstage" Width="980" Height="740" MinWidth="820" MinHeight="600" WindowStartupLocation="CenterScreen"
+        Icon="/Backstage;component/Assets/backstage.ico" Background="{StaticResource Base}" Foreground="{StaticResource Ink}"
+        FontFamily="{StaticResource Body}" FontSize="14" UseLayoutRounding="True">
+  <WindowChrome.WindowChrome><WindowChrome CaptionHeight="56" GlassFrameThickness="0,1,0,0" UseAeroCaptionButtons="False" ResizeBorderThickness="6"/></WindowChrome.WindowChrome>
+  <Window.Resources>
+    <BooleanToVisibilityConverter x:Key="Vis"/>
+    <Style TargetType="Button" x:Key="ScreenTile" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="B" Background="{TemplateBinding Background}" CornerRadius="8" BorderThickness="2" BorderBrush="{StaticResource Raised}"><ContentPresenter VerticalAlignment="Center"/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="{StaticResource Lamp}"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+
+    <DataTemplate x:Key="GameTile">
+      <Button Click="Play_Click" Style="{StaticResource Plain}" Padding="0" Width="118" Margin="0,0,12,14" AutomationProperties.Name="{Binding PlayName}" ToolTip="{Binding PlayName}">
+        <StackPanel>
+          <Border Width="118" Height="158" CornerRadius="7" Background="{StaticResource Panel}">
+            <Grid>
+              <TextBlock Text="{Binding Initial}" FontFamily="{StaticResource Display}" FontWeight="Bold" FontSize="40" Foreground="{StaticResource Line}" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding Icon}" Value="{x:Null}"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+              </TextBlock>
+              <Image Source="{Binding Icon}" Width="56" Height="56" RenderOptions.BitmapScalingMode="HighQuality"/>
+              <Border CornerRadius="7"><Border.Background><ImageBrush ImageSource="{Binding Cover}" Stretch="UniformToFill"/></Border.Background></Border>
+            </Grid>
+          </Border>
+          <TextBlock Text="{Binding Name}" Foreground="{StaticResource Ink}" FontSize="13" Margin="2,8,2,2" TextTrimming="CharacterEllipsis"/>
+        </StackPanel>
+      </Button>
+    </DataTemplate>
+
+    <DataTemplate x:Key="GameRow">
+      <Border Background="{StaticResource Panel}" CornerRadius="8" Padding="14,12" Margin="0,0,0,6">
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="52"/><ColumnDefinition/><ColumnDefinition Width="190"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <Image Source="{Binding Icon}" Width="36" Height="36" HorizontalAlignment="Left" RenderOptions.BitmapScalingMode="HighQuality"/>
+          <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,16,0">
+            <TextBlock Text="{Binding Name}" Style="{StaticResource Label}"/>
+            <TextBlock Text="{Binding Detail}" Style="{StaticResource Quiet}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+          </StackPanel>
+          <ComboBox Grid.Column="2" ItemsSource="{Binding Screens}" SelectedItem="{Binding Screen}" AutomationProperties.Name="Screen for this game" ToolTip="Which screen this game uses"/>
+          <StackPanel Grid.Column="3" Orientation="Horizontal" Margin="16,0,4,0">
+            <CheckBox IsChecked="{Binding Enabled}" ToolTip="Turn game mode on when this game starts" AutomationProperties.Name="Turn game mode on when this game starts"/>
+          </StackPanel>
+          <StackPanel Grid.Column="4" Orientation="Horizontal">
+            <Button Style="{StaticResource Glyph}" Content="&#xE768;" Click="Play_Click" ToolTip="Set up and play" AutomationProperties.Name="{Binding PlayName}"/>
+            <Button Style="{StaticResource Glyph}" Content="&#xE712;" Click="GameMenu_Click" ToolTip="More" AutomationProperties.Name="More options"/>
+          </StackPanel>
+        </Grid>
+      </Border>
+    </DataTemplate>
+
+    <DataTemplate x:Key="AppRow">
+      <Border CornerRadius="8" Padding="12.5,8.5" Margin="0,0,0,6" BorderThickness="1.5" MouseLeftButtonDown="AppRow_Down">
+        <Border.Style><Style TargetType="Border">
+          <Setter Property="Background" Value="{StaticResource Panel}"/><Setter Property="BorderBrush" Value="{StaticResource Panel}"/>
+          <Style.Triggers><DataTrigger Binding="{Binding Selected}" Value="True"><Setter Property="BorderBrush" Value="{StaticResource Lamp}"/></DataTrigger></Style.Triggers>
+        </Style></Border.Style>
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="34"/><ColumnDefinition Width="46"/><ColumnDefinition/><ColumnDefinition Width="92"/><ColumnDefinition Width="140"/></Grid.ColumnDefinitions>
+          <CheckBox Style="{StaticResource Tick}" IsChecked="{Binding Selected, Mode=OneWay}" Click="Tick_Click" HorizontalAlignment="Left" AutomationProperties.Name="{Binding SelectName}"/>
+          <Image Grid.Column="1" Source="{Binding Icon}" Width="28" Height="28" HorizontalAlignment="Left" VerticalAlignment="Center" RenderOptions.BitmapScalingMode="HighQuality"/>
+          <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,16,0">
+            <TextBlock Text="{Binding Name}" Style="{StaticResource Label}" ToolTip="{Binding Path}"/>
+            <TextBlock Text="{Binding Note}" Style="{StaticResource Quiet}" Visibility="{Binding HasNote, Converter={StaticResource Vis}}"/>
+            <TextBlock Text="Freezing this can make your keyboard or mouse lag. Close is safer." Style="{StaticResource Quiet}" Foreground="{StaticResource Warn}" Visibility="{Binding ShowFreezeWarning, Converter={StaticResource Vis}}"/>
+            <StackPanel Orientation="Horizontal" Margin="0,7,0,2" Visibility="{Binding ShowForce, Converter={StaticResource Vis}}">
+              <CheckBox IsChecked="{Binding Force}" LayoutTransform="0.8,0,0,0.8,0,0" AutomationProperties.Name="Close without waiting for unsaved work"/>
+              <TextBlock Text="Close even with unsaved work" Style="{StaticResource Quiet}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+            </StackPanel>
+          </StackPanel>
+          <TextBlock Grid.Column="3" Text="{Binding MemoryText}" Style="{StaticResource Quiet}" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,16,0"/>
+          <ComboBox Grid.Column="4" ItemsSource="{Binding Actions}" SelectedIndex="{Binding ActionIndex}" AutomationProperties.Name="When a game starts"/>
+        </Grid>
+      </Border>
+    </DataTemplate>
+
+    <DataTemplate x:Key="ServiceRow">
+      <Border Background="{StaticResource Panel}" CornerRadius="8" Padding="14,10" Margin="0,0,0,6">
+        <DockPanel>
+          <CheckBox DockPanel.Dock="Right" IsChecked="{Binding Pause}" AutomationProperties.Name="Pause while playing"/>
+          <TextBlock DockPanel.Dock="Right" Text="{Binding State}" Style="{StaticResource Quiet}" VerticalAlignment="Center" Margin="16,0"/>
+          <StackPanel><TextBlock Text="{Binding Title}" Style="{StaticResource Label}"/><TextBlock Text="{Binding Note}" Style="{StaticResource Quiet}"/></StackPanel>
+        </DockPanel>
+      </Border>
+    </DataTemplate>
+
+    <!-- One settings row: words on the left, control on the right -->
+    <Style TargetType="ContentControl" x:Key="Row">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ContentControl">
+        <Border Background="{StaticResource Panel}" CornerRadius="8" Padding="16,12" Margin="0,0,0,6">
+          <DockPanel>
+            <ContentPresenter DockPanel.Dock="Right" VerticalAlignment="Center" Margin="20,0,0,0"/>
+            <StackPanel VerticalAlignment="Center">
+              <TextBlock Text="{Binding (AutomationProperties.Name), RelativeSource={RelativeSource TemplatedParent}}" Style="{StaticResource Label}"/>
+              <TextBlock Text="{TemplateBinding Tag}" Style="{StaticResource Quiet}"/>
+            </StackPanel>
+          </DockPanel>
+        </Border>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+  </Window.Resources>
+
+  <Grid x:Name="Root">
+    <TabControl x:Name="Tabs" Background="Transparent" BorderThickness="0" Padding="0" SelectionChanged="Tabs_Changed">
+      <TabControl.Template>
+        <ControlTemplate TargetType="TabControl">
+          <DockPanel>
+            <DockPanel DockPanel.Dock="Top" Height="56" LastChildFill="False">
+              <Canvas Width="26" Height="20" Margin="28,0,10,0" VerticalAlignment="Center">
+                <Rectangle Width="6" Height="16" RadiusX="1.5" RadiusY="1.5" Fill="{StaticResource Line}"/>
+                <Rectangle Canvas.Left="8" Width="18" Height="16" RadiusX="2.5" RadiusY="2.5" Fill="{StaticResource Lamp}"/>
+                <Rectangle Canvas.Left="13" Canvas.Top="18" Width="8" Height="2" RadiusX="1" RadiusY="1" Fill="{StaticResource Lamp}"/>
+              </Canvas>
+              <TextBlock Text="Backstage" Foreground="{StaticResource Ink}" FontFamily="{StaticResource Display}" FontWeight="Bold" FontSize="16" VerticalAlignment="Center" Margin="0,0,26,0"/>
+              <TabPanel IsItemsHost="True" VerticalAlignment="Center"/>
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Margin="0,8,8,0" WindowChrome.IsHitTestVisibleInChrome="True">
+                <Button x:Name="Min" Style="{StaticResource Glyph}" Content="&#xE921;" FontSize="10" Tag="min" AutomationProperties.Name="Minimize"/>
+                <Button x:Name="Close" Style="{StaticResource Glyph}" Content="&#xE8BB;" FontSize="10" Tag="close" AutomationProperties.Name="Close to tray" ToolTip="Close. Backstage keeps running in the tray."/>
+              </StackPanel>
+            </DockPanel>
+            <ContentPresenter ContentSource="SelectedContent"/>
+          </DockPanel>
+        </ControlTemplate>
+      </TabControl.Template>
+
+      <TabItem Header="Home">
+        <DockPanel Margin="28,18,14,0">
+          <Grid DockPanel.Dock="Top" Margin="0,0,14,0">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="1.15*"/></Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center" Margin="0,0,32,0">
+              <TextBlock Text="{Binding Headline}" Style="{StaticResource Title}"/>
+              <TextBlock Text="{Binding Subline}" Style="{StaticResource Quiet}" FontSize="14.5" LineHeight="21" Margin="0,8,0,20"/>
+              <WrapPanel Visibility="{Binding NoGames, Converter={StaticResource Vis}}">
+                <Button Content="Find my games" Style="{StaticResource Primary}" Margin="0,0,10,0" Click="Find_Click"/>
+                <Button Content="Add one that's running" Click="AddRunning_Click"/>
+              </WrapPanel>
+              <WrapPanel Visibility="{Binding HasGames, Converter={StaticResource Vis}}">
+                <Button Content="{Binding ToggleText}" IsEnabled="{Binding CanToggle}" Style="{StaticResource Primary}" Click="Toggle_Click" ToolTip="{Binding HotkeyText}" Margin="0,0,10,0"/>
+                <Button Content="Preview" Margin="0,0,10,0" Click="Preview_Click" Visibility="{Binding Idle, Converter={StaticResource Vis}}" ToolTip="See what will happen without changing anything"/>
+                <Button Content="Test screen" Click="Try_Click" Visibility="{Binding Idle, Converter={StaticResource Vis}}" ToolTip="Switches picture and sound for 10 seconds, then switches back"/>
+              </WrapPanel>
+            </StackPanel>
+            <ui:ScreenMap x:Name="Map" Grid.Column="1" Height="250"/>
+          </Grid>
+          <DockPanel DockPanel.Dock="Top" Margin="0,22,14,12">
+            <TextBlock DockPanel.Dock="Right" Text="{Binding LastSession}" Style="{StaticResource Quiet}" TextWrapping="NoWrap" VerticalAlignment="Bottom"/>
+            <TextBlock Text="Your games" Style="{StaticResource Section}" Visibility="{Binding HasGames, Converter={StaticResource Vis}}"/>
+          </DockPanel>
+          <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <ItemsControl ItemsSource="{Binding Games}" ItemTemplate="{StaticResource GameTile}" Focusable="False" Margin="0,0,0,12">
+              <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+            </ItemsControl>
+          </ScrollViewer>
+        </DockPanel>
+      </TabItem>
+
+      <TabItem Header="Games">
+        <DockPanel Margin="28,14,14,0">
+          <StackPanel DockPanel.Dock="Top" Margin="0,0,14,18">
+            <TextBlock Text="Games" Style="{StaticResource Title}"/>
+            <TextBlock Style="{StaticResource Quiet}" Margin="0,6,0,16" MaxWidth="640" HorizontalAlignment="Left">Starting one of these turns game mode on, however you open it. Playing from Backstage switches the screen first, so the game opens in the right place.</TextBlock>
+            <StackPanel Orientation="Horizontal">
+              <Button Content="Find my games" Style="{StaticResource Primary}" Click="Find_Click"/>
+              <Button Content="Add one that's running" Margin="10,0,0,0" Click="AddRunning_Click"/>
+              <Button Content="Choose a file" Margin="10,0,0,0" Click="Browse_Click"/>
+            </StackPanel>
+          </StackPanel>
+          <ScrollViewer VerticalScrollBarVisibility="Auto"><ItemsControl ItemsSource="{Binding Games}" ItemTemplate="{StaticResource GameRow}" Focusable="False" Margin="0,0,8,20"/></ScrollViewer>
+        </DockPanel>
+      </TabItem>
+
+      <TabItem Header="Apps">
+        <DockPanel Margin="28,14,14,0">
+          <DockPanel DockPanel.Dock="Top" Margin="0,0,22,16">
+            <TextBox DockPanel.Dock="Right" Width="210" Tag="Search apps" Text="{Binding Search, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Search apps" VerticalAlignment="Top"/>
+            <StackPanel>
+              <TextBlock Text="Background apps" Style="{StaticResource Title}"/>
+              <TextBlock Style="{StaticResource Quiet}" Margin="0,6,24,0" MaxWidth="600" HorizontalAlignment="Left">Close frees the most memory. Freeze pauses an app until you're done playing. Slow down keeps it working at low priority. Backstage never touches Windows, security, anti-cheat or driver software, so you won't see any of it here.</TextBlock>
+            </StackPanel>
+          </DockPanel>
+          <!-- Appears once something is picked. Part of the page, so it never covers a row. -->
+          <Border DockPanel.Dock="Bottom" Background="{StaticResource Raised}" CornerRadius="8" Padding="18,12" Margin="0,12,18,20" Visibility="{Binding HasSelection, Converter={StaticResource Vis}}">
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="16,0,0,0">
+                <StackPanel.Resources><Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="Background" Value="{StaticResource Base}"/><Setter Property="Margin" Value="8,0,0,0"/></Style></StackPanel.Resources>
+                <Button Content="Close" Tag="1" Click="Bulk_Click"/>
+                <Button Content="Freeze" Tag="2" Click="Bulk_Click"/>
+                <Button Content="Slow down" Tag="3" Click="Bulk_Click"/>
+                <Button Content="Leave on" Tag="0" Click="Bulk_Click"/>
+                <Button Content="Cancel" Style="{StaticResource Plain}" Margin="8,0,-6,0" Click="ClearSelection_Click" ToolTip="Esc"/>
+              </StackPanel>
+              <StackPanel VerticalAlignment="Center">
+                <TextBlock Text="{Binding SelectionText}" Style="{StaticResource Label}" AutomationProperties.LiveSetting="Polite"/>
+                <TextBlock Text="When a game starts:" Style="{StaticResource Quiet}"/>
+              </StackPanel>
+            </DockPanel>
+          </Border>
+          <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="0,0,8,20">
+              <Border Background="{StaticResource Raised}" CornerRadius="8" Padding="18,14" Margin="0,0,0,18" Visibility="{Binding HasSuggestions, Converter={StaticResource Vis}}">
+                <DockPanel>
+                  <Button DockPanel.Dock="Right" Content="Close these when I play" Style="{StaticResource Primary}" Margin="20,0,0,0" VerticalAlignment="Center" Click="Suggest_Click"/>
+                  <StackPanel><TextBlock Text="{Binding SuggestText}" Style="{StaticResource Label}"/><TextBlock Text="{Binding SuggestNames}" Style="{StaticResource Quiet}"/></StackPanel>
+                </DockPanel>
+              </Border>
+              <StackPanel Visibility="{Binding HasHandled, Converter={StaticResource Vis}}">
+                <DockPanel Margin="0,0,0,8">
+                  <Button DockPanel.Dock="Right" Content="{Binding SelectHandledText}" Tag="handled" Style="{StaticResource Plain}" FontSize="13" Click="SelectAll_Click"/>
+                  <TextBlock Text="Put away when you play" Style="{StaticResource Section}" VerticalAlignment="Center"/>
+                </DockPanel>
+                <ItemsControl ItemsSource="{Binding Handled}" ItemTemplate="{StaticResource AppRow}" Focusable="False" Margin="0,0,0,18"/>
+              </StackPanel>
+              <DockPanel Margin="0,0,0,8">
+                <Button DockPanel.Dock="Right" Content="{Binding SelectOthersText}" Tag="others" Style="{StaticResource Plain}" FontSize="13" Click="SelectAll_Click"/>
+                <TextBlock Text="Left on" Style="{StaticResource Section}" VerticalAlignment="Center"/>
+              </DockPanel>
+              <ItemsControl ItemsSource="{Binding Others}" ItemTemplate="{StaticResource AppRow}" Focusable="False" Margin="0,0,0,18"/>
+              <TextBlock Text="Services" Style="{StaticResource Section}" Margin="0,0,0,4"/>
+              <TextBlock Style="{StaticResource Quiet}" Margin="0,0,0,10">Background helpers with no window. Idle ones use very little, so pausing them is optional.</TextBlock>
+              <Border Background="{StaticResource Raised}" CornerRadius="8" Padding="18,12" Margin="0,0,0,10" Visibility="{Binding NotAdmin, Converter={StaticResource Vis}}">
+                <DockPanel>
+                  <Button DockPanel.Dock="Right" Content="Restart as administrator" Background="{StaticResource Base}" Click="Admin_Click"/>
+                  <TextBlock Style="{StaticResource Quiet}" VerticalAlignment="Center" Margin="0,0,16,0">Windows only lets administrators pause services. Everything else works without this.</TextBlock>
+                </DockPanel>
+              </Border>
+              <ItemsControl ItemsSource="{Binding Services}" ItemTemplate="{StaticResource ServiceRow}" Focusable="False"/>
+            </StackPanel>
+          </ScrollViewer>
+        </DockPanel>
+      </TabItem>
+
+      <TabItem Header="Settings">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="28,14,14,0">
+          <StackPanel Margin="0,0,8,24">
+            <TextBlock Text="Settings" Style="{StaticResource Title}" Margin="0,0,0,18"/>
+            <TextBlock Text="Picture and sound" Style="{StaticResource Section}" Margin="0,0,0,10"/>
+            <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Play on" Tag="The screen your games use."><ComboBox Width="250" ItemsSource="{Binding ScreenChoices}" SelectedItem="{Binding Screen}"/></ContentControl>
+            <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Other screens" Tag="Turning them off gives the graphics card less to draw."><ComboBox Width="250" ItemsSource="{Binding ModeChoices}" SelectedItem="{Binding Mode}"/></ContentControl>
+            <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Sound" Tag="Where games play sound. Voice chat keeps its own device."><ComboBox Width="250" ItemsSource="{Binding SoundChoices}" SelectedItem="{Binding Sound}"/></ContentControl>
+            <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Turn on HDR" Tag="{Binding HdrNote}"><CheckBox IsChecked="{Binding TurnOnHdr}"/></ContentControl>
+            <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Use the fastest refresh rate" Tag="{Binding RefreshNote}"><CheckBox IsChecked="{Binding BestRefresh}"/></ContentControl>
+
+            <TextBlock Text="While you play" Style="{StaticResource Section}" Margin="0,18,0,10"/>
+            <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Start automatically" Tag="Turn game mode on when one of your games opens."><CheckBox IsChecked="{Binding Automatic}"/></ContentControl>
+            <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Keep the screen awake" Tag="Windows ignores controller input, so the screen could turn off while you play with one."><CheckBox IsChecked="{Binding KeepAwake}"/></ContentControl>
+            <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="High performance power plan" Tag="Only useful if your PC normally runs on Balanced or Power saver."><CheckBox IsChecked="{Binding HighPerformance}"/></ContentControl>
+            <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Wait before putting things back" Tag="Gives a game time to restart itself or reopen after a crash."><ComboBox Width="160" ItemsSource="{Binding GraceChoices}" SelectedItem="{Binding Grace}"/></ContentControl>
+
+            <TextBlock Text="Backstage" Style="{StaticResource Section}" Margin="0,18,0,10"/>
+            <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Start with Windows" Tag="Opens in the tray, ready for your next game."><CheckBox IsChecked="{Binding WithWindows}"/></ContentControl>
+            <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Keyboard shortcut" Tag="Turns game mode on or off from anywhere. Press it if your screens don't come back."><Button x:Name="HotkeyButton" Content="{Binding HotkeyText}" Click="Hotkey_Click" MinWidth="160"/></ContentControl>
+            <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Tell me when everything is back" Tag="A short summary after you quit a game."><CheckBox IsChecked="{Binding Notify}"/></ContentControl>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+    </TabControl>
+
+    <!-- Sheet used for the preview and for picking a running game -->
+    <Grid x:Name="Sheet" Visibility="Collapsed" Background="#B8081418" MouseLeftButtonDown="Sheet_Backdrop">
+      <Border Background="{StaticResource Panel}" CornerRadius="12" Width="560" MaxHeight="560" VerticalAlignment="Center" Padding="26,22" MouseLeftButtonDown="Sheet_Inside" KeyboardNavigation.TabNavigation="Cycle">
+        <DockPanel>
+          <TextBlock x:Name="SheetTitle" DockPanel.Dock="Top" Style="{StaticResource Title}" FontSize="21" LineHeight="27"/>
+          <TextBlock x:Name="SheetText" DockPanel.Dock="Top" Style="{StaticResource Quiet}" Margin="0,4,0,14"/>
+          <Button x:Name="SheetClose" DockPanel.Dock="Bottom" Content="Close" HorizontalAlignment="Right" Margin="0,16,0,0" Click="SheetClose_Click" IsCancel="True"/>
+          <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="SheetBody" Margin="0,0,8,0"/></ScrollViewer>
+        </DockPanel>
+      </Border>
+    </Grid>
+
+    <Border x:Name="Toast" Visibility="Collapsed" Background="{StaticResource Ink}" CornerRadius="8" Padding="16,10" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="0,0,0,24" MaxWidth="700" AutomationProperties.LiveSetting="Polite">
+      <StackPanel Orientation="Horizontal">
+        <TextBlock x:Name="ToastText" Foreground="{StaticResource Base}" FontWeight="Medium" TextWrapping="Wrap" MaxWidth="560" VerticalAlignment="Center"/>
+        <Button x:Name="ToastAction" Content="Undo" Background="Transparent" Foreground="{StaticResource Base}" FontWeight="SemiBold" Padding="12,4" Margin="10,0,-8,0" Click="ToastAction_Click"/>
+      </StackPanel>
+    </Border>
+  </Grid>
+</Window>

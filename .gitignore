@@ -1,0 +1,12 @@
+# Built program and its settings. The data folder holds personal settings, so it must never be committed.
+app/
+data/
+out/
+bin/
+obj/
+.vs/
+*.user
+settings.json
+session.json
+history.json
+problems.log

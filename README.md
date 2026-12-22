@@ -1,0 +1,59 @@
+# Backstage
+
+Backstage sets up your Windows PC when a game starts and puts everything back when you quit.
+
+If you play on a TV, your monitors stay on for nothing and your background apps keep using memory. Backstage switches to the screen you play on, turns the others off, and closes, freezes or slows down the apps you pick.
+
+![Backstage's home page with example games and screens](screenshot.png)
+
+## Download
+
+Get `Backstage.zip` from [Releases](../../releases/latest), unzip it anywhere you like and run `Backstage.exe`. There's nothing else to install. It was made and tested on 64-bit Windows 11. Windows 10 hasn't been tested.
+
+The app isn't code signed, so Windows may show a "Windows protected your PC" warning the first time. If you'd rather not run a download from a stranger, you can build it yourself with the steps below.
+
+## Getting started
+
+1. On **Games**, press **Find my games**. It looks for Steam, Epic, GOG, Xbox and Riot games. You can add anything else by hand.
+2. On **Settings**, choose the screen you play on.
+3. On **Apps**, choose what happens to each background app. Everything is left on until you change it.
+4. On **Home**, press **Test screen**. It switches your picture and sound for 10 seconds, then switches back.
+
+After that, start a game however you normally do.
+
+## What it can do
+
+- Turn off your other screens, or keep them on and make one the main screen
+- Move sound to the screen you play on
+- Turn on HDR and the fastest refresh rate while you play
+- Pause some Windows services, if you run it as administrator
+- Use a different screen for each game
+- Make desktop shortcuts that set up your PC and then start the game
+
+Backstage asks apps to close the way Windows does when it shuts down. An app with unsaved work stays open unless you tell Backstage to close it anyway. Windows, security, anti-cheat and driver software isn't listed and is never touched.
+
+If Backstage crashes during a game, it restarts and puts your screens and apps back.
+
+## If something looks wrong
+
+If your screens don't come back, press Ctrl+Alt+G. You can also press Win+P and choose Extend, or restart Windows to get your normal layout back.
+
+Errors are written to `data\problems.log`, next to `Backstage.exe`.
+
+## Your data
+
+Backstage doesn't send anything over the internet. Your games, apps and settings are saved in a `data` folder next to `Backstage.exe`, so check that folder before you share your copy with anyone.
+
+## Building it
+
+You need the .NET SDK, version 10 or later.
+
+    dotnet publish src -c Release --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o app
+
+The tests use dummy apps and a pretend desktop, so they don't close your apps or switch your screens:
+
+    dotnet build tests/Dummy -c Release -o out/dummy
+    dotnet build tests/Tests -c Release -o out/tests
+    out/tests/Backstage.Tests.exe test <full path to out/dummy> <full path to an empty folder>
+
+The Red Hat Display and Red Hat Text fonts are included under the [SIL Open Font License](src/Assets/OFL.txt).

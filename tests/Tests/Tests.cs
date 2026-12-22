@@ -1,0 +1,338 @@
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Backstage;
+using Backstage.Core;
+using Backstage.Native;
+using Backstage.UI;
+
+/// <summary>Remembers what it was asked to do. No real screen, sound or power setting is ever changed by the tests.</summary>
+sealed class FakeDesktop : IDesktop
+{
+    public List<string> Calls = new();
+    public bool TvOn = true, FailSwitch, Awake;
+    public string Sound = "headset";
+    public Guid Plan = Guid.Empty;
+    static readonly ScreenInfo Monitor = new("mon", "Monitor", true, true, 0, 0, 2560, 1440, 240, false, false, "a");
+    static readonly ScreenInfo Tv = new("tv", "Living room TV", true, false, 2560, 0, 3840, 2160, 60, true, false, "b");
+    public bool ListReal;
+    public List<ScreenInfo> Screens() => ListReal ? Displays.List() : TvOn ? [Monitor, Tv] : [Monitor];
+    public ScreenLayout Capture() => new() { Paths = "saved" };
+    public void SwitchTo(string id, bool only) { if (FailSwitch) throw new InvalidOperationException("No signal."); Calls.Add($"switch {id} {only}"); }
+    public bool Restore(ScreenLayout l) { Calls.Add("restore " + l.Paths); return true; }
+    public bool IsActive(string id) => TvOn;
+    public bool SetHdr(string id, bool on) { Calls.Add($"hdr {on}"); return true; }
+    public bool UseBestRefresh(string id) { Calls.Add("refresh"); return true; }
+    public List<AudioOutput> Sounds() => [new("headset", "Headset", true), new("tvsound", "Living room TV (HDMI)", true)];
+    public string? CurrentSound() => Sound;
+    public bool SetSound(string id) { Sound = id; return true; }
+    public Guid? PowerPlan() => Plan;
+    public bool SetPowerPlan(Guid p) { Plan = p; return true; }
+    public void KeepAwake(bool on) => Awake = on;
+}
+
+static class Tests
+{
+    static int failed, passed;
+    static string dir = "", work = "";
+
+    static void Check(bool ok, string what) { if (ok) passed++; else failed++; Console.WriteLine($"  {(ok ? "ok  " : "FAIL")} {what}"); }
+    static Process Run(string exe, string args) => Process.Start(new ProcessStartInfo(Path.Combine(dir, exe), args) { UseShellExecute = true })!;
+    static List<Process> Find(string exe) => Process.GetProcessesByName(Path.GetFileNameWithoutExtension(exe)).ToList();
+    static int Count(string exe) => Find(exe).Count;
+    static async Task<bool> Until(Func<bool> f, int ms = 15000)
+    {
+        var c = Stopwatch.StartNew();
+        while (c.ElapsedMilliseconds < ms) { if (f()) return true; await Task.Delay(50); }
+        return f();
+    }
+    static bool Paused(Process p)
+    {
+        p.Refresh();
+        return p.Threads.Cast<ProcessThread>().All(t => t.ThreadState == System.Diagnostics.ThreadState.Wait && t.WaitReason == ThreadWaitReason.Suspended);
+    }
+
+    static (Store, Engine, FakeDesktop) Make(string name, Action<Config> set)
+    {
+        var data = Path.Combine(work, name);
+        if (Directory.Exists(data)) Directory.Delete(data, true); // left over from an earlier run
+        var store = new Store(data);
+        store.Config.Settings.ScreenId = "tv"; store.Config.Settings.ScreenName = "Living room TV"; store.Config.Settings.GraceSeconds = 1;
+        set(store.Config);
+        var d = new FakeDesktop();
+        return (store, new Engine(store, d) { Poll = TimeSpan.FromMilliseconds(150), ReopenGapMs = 20, LaunchPatience = TimeSpan.FromSeconds(3) }, d);
+    }
+    static AppRule Rule(string exe, AppAction a, bool force = false) => new() { Exe = exe, Name = exe[..^4], Path = Path.Combine(dir, exe), Action = a, Force = force };
+    static GameEntry Game() => new() { Name = "Test Game", ExePath = Path.Combine(dir, "TestGame.exe") };
+
+    [STAThread]
+    static int Main(string[] args)
+    {
+        dir = args[1]; work = args[2];
+        Directory.CreateDirectory(work);
+        Log.File = Path.Combine(work, "problems.log"); File.Delete(Log.File);
+        if (args[0] == "shots") { Shots(); return 0; }
+        if (args[0] == "demo") { Demo(); return 0; }
+        if (args[0] == "look") { Look(); return 0; }
+        foreach (var n in new[] { "TestGame", "BgPolite", "BgTray", "BgUnsaved", "BgForced", "BgStubborn", "BgFrozen", "BgSlow" })
+            File.Copy(Path.Combine(dir, "Dummy.exe"), Path.Combine(dir, n + ".exe"), true);
+        try { RunAll().GetAwaiter().GetResult(); }
+        finally
+        {
+            // Only programs from the test folder, which this run started.
+            foreach (var p in Process.GetProcesses())
+                if (Proc.PathOf(p.Id) is { } path && path.StartsWith(dir + "\\", StringComparison.OrdinalIgnoreCase)) p.Kill();
+        }
+        Console.WriteLine($"\n{passed} passed, {failed} failed");
+        return failed;
+    }
+
+    static async Task RunAll()
+    {
+        Console.WriteLine("A full session, from game start to quit");
+        var (store, engine, d) = Make("full", c =>
+        {
+            c.Games.Add(Game());
+            c.Settings.TurnOnHdr = c.Settings.BestRefresh = c.Settings.HighPerformance = true;
+            c.Apps.AddRange([Rule("BgPolite.exe", AppAction.Close), Rule("BgTray.exe", AppAction.Close), Rule("BgUnsaved.exe", AppAction.Close), Rule("BgForced.exe", AppAction.Close, true),
+                Rule("BgStubborn.exe", AppAction.Close), Rule("BgFrozen.exe", AppAction.Freeze), Rule("BgSlow.exe", AppAction.SlowDown)]);
+        });
+        Run("BgPolite.exe", "polite \"two words\" --flag"); Run("BgTray.exe", "tray"); Run("BgUnsaved.exe", "unsaved"); Run("BgForced.exe", "unsaved"); Run("BgStubborn.exe", "stubborn");
+        var frozen = Run("BgFrozen.exe", "polite"); var slow = Run("BgSlow.exe", "polite");
+        await Task.Delay(2500);
+        var politeBefore = Find("BgPolite.exe")[0].Id;
+        engine.Watch();
+        await Task.Delay(500);
+        Check(engine.Phase == Phase.Idle, "nothing happens before the game starts");
+        var game = Run("TestGame.exe", "polite");
+        Check(await Until(() => engine.Phase == Phase.Playing, 40000), "game start is noticed");
+        Check(d.Calls.Contains("switch tv True"), "screen switched to the TV only");
+        Check(d.Calls.Contains("hdr True") && d.Calls.Contains("refresh"), "HDR and refresh rate applied");
+        Check(d.Sound == "tvsound", "sound followed the screen");
+        Check(d.Awake, "screen kept awake");
+        Check(d.Plan != Guid.Empty, "power plan changed");
+        Check(Count("BgPolite.exe") == 0, "normal app closed");
+        Check(Count("BgTray.exe") == 0, "tray app closed");
+        Check(Count("BgStubborn.exe") == 0, "tray app that ignores requests was ended");
+        Check(Count("BgUnsaved.exe") == 1, "app with unsaved work left open");
+        Check(engine.Session!.Notes.Any(n => n.Contains("BgUnsaved")), "and the user is told about it");
+        Check(Count("BgForced.exe") == 0, "app with unsaved work closed when the user chose that");
+        Check(Paused(frozen), "frozen app is paused");
+        slow.Refresh(); Check(slow.PriorityClass == ProcessPriorityClass.Idle, "slowed app has low priority");
+        Check(store.HasSession, "undo list is on disk while playing");
+        Check(!game.HasExited, "the game itself is untouched");
+        game.Kill();
+        Check(await Until(() => engine.Phase == Phase.Idle, 40000), "game quit is noticed");
+        Check(d.Calls.Contains("restore saved"), "screens restored");
+        Check(d.Calls.Contains("hdr False"), "HDR turned back off");
+        Check(d.Sound == "headset" && d.Plan == Guid.Empty && !d.Awake, "sound, power plan and sleep restored");
+        await Until(() => Count("BgPolite.exe") == 1 && Count("BgTray.exe") == 1 && Count("BgStubborn.exe") == 1 && Count("BgForced.exe") == 1);
+        Check(Count("BgPolite.exe") == 1 && Find("BgPolite.exe")[0].Id != politeBefore, "normal app reopened");
+        Check(Proc.CommandLine(Find("BgPolite.exe")[0].Id)!.Contains("polite \"two words\" --flag"), "with the same arguments");
+        Check(Count("BgTray.exe") == 1 && Count("BgStubborn.exe") == 1 && Count("BgForced.exe") == 1, "the other closed apps reopened");
+        Check(Count("BgUnsaved.exe") == 1, "the app left open wasn't opened twice");
+        Check(!Paused(frozen), "frozen app is running again");
+        slow.Refresh(); Check(slow.PriorityClass == ProcessPriorityClass.Normal, "slowed app has its priority back");
+        Check(!store.HasSession && store.LoadHistory().Count == 1, "undo list cleared and session logged");
+
+        Console.WriteLine("Ending by hand while the game is still open");
+        await Task.Delay(1500);
+        game = Run("TestGame.exe", "polite");
+        await Until(() => engine.Phase == Phase.Playing, 40000);
+        await engine.EndAsync();
+        await Task.Delay(1200);
+        Check(engine.Phase == Phase.Idle, "it doesn't turn itself straight back on");
+        game.Kill(); await Task.Delay(800);
+        game = Run("TestGame.exe", "polite");
+        Check(await Until(() => engine.Phase == Phase.Playing, 40000), "it does work again next time the game starts");
+        game.Kill(); await Until(() => engine.Phase == Phase.Idle, 40000);
+        engine.StopWatching();
+
+        Console.WriteLine("Playing from Backstage");
+        var (store2, e2, d2) = Make("launch", c => c.Games.Add(Game()));
+        e2.Watch();
+        await e2.StartAsync(store2.Config.Games[0], launch: true);
+        Check(d2.Calls[0] == "switch tv True" && await Until(() => Count("TestGame.exe") == 1), "screen switches first, then the game opens");
+        await Task.Delay(1500); Check(e2.Phase == Phase.Playing, "stays on while playing");
+        foreach (var p in Find("TestGame.exe")) p.Kill();
+        Check(await Until(() => e2.Phase == Phase.Idle), "ends with the game");
+        store2.Config.Games[0].Launch = Path.Combine(dir, "BgTray.exe");
+        await e2.StartAsync(store2.Config.Games[0], launch: true);
+        Check(await Until(() => e2.Phase == Phase.Idle, 9000), "a game that never starts doesn't leave the monitors off");
+        e2.StopWatching();
+
+        Console.WriteLine("Things going wrong");
+        var (_, e3, d3) = Make("tvoff", _ => { }); d3.TvOn = false;
+        await e3.StartAsync(null, false);
+        Check(d3.Calls.Count == 0 && e3.Session!.Notes.Any(n => n.Contains("Living room TV")), "TV not connected: screens left alone, user told");
+        await e3.EndAsync();
+        var (_, e4, d4) = Make("switchfail", _ => { }); d4.FailSwitch = true;
+        await e4.StartAsync(null, false);
+        Check(e4.Phase == Phase.Playing && e4.Session!.Notes.Any(n => n.Contains("No signal")), "failed screen switch doesn't stop the rest");
+        await e4.EndAsync();
+        var (_, e5, d5) = Make("tvlost", _ => { }); e5.Watch();
+        await e5.StartAsync(null, false); d5.TvOn = false;
+        Check(await Until(() => d5.Calls.Contains("restore saved"), 12000), "TV turned off mid-game: monitors come back");
+        await e5.EndAsync(); e5.StopWatching();
+
+        Console.WriteLine("Backstage crashing mid-game");
+        var (s6, e6, _) = Make("crash", c => c.Apps.AddRange([Rule("BgPolite.exe", AppAction.Close), Rule("BgFrozen.exe", AppAction.Freeze)]));
+        await e6.StartAsync(null, false);
+        Check(Count("BgPolite.exe") == 0 && Paused(frozen) && s6.HasSession, "session running");
+        var d7 = new FakeDesktop { Sound = "tvsound" };
+        var e7 = new Engine(new Store(s6.Folder), d7) { ReopenGapMs = 20 }; // a new copy, knowing only what's on disk
+        Check(await e7.RecoverAsync(), "the next start finds the unfinished session");
+        await Until(() => Count("BgPolite.exe") == 1);
+        Check(d7.Calls.Contains("restore saved") && d7.Sound == "headset", "screens and sound put back");
+        Check(Count("BgPolite.exe") == 1 && !Paused(frozen), "apps put back");
+        Check(!new Store(s6.Folder).HasSession, "only once");
+
+        Console.WriteLine("Picking several apps at once (rules only, nothing is closed)");
+        var (s8, e8, _) = Make("bulk", c => c.Apps.AddRange([Rule("BgPolite.exe", AppAction.Freeze), Rule("BgTray.exe", AppAction.Close, true)]));
+        var vm = new MainVM(s8, e8); await vm.RefreshApps();
+        AppVM Row(string exe) => vm.Handled.Concat(vm.Others).First(a => a.Exe == exe);
+        AppAction? Now(string exe) => s8.Config.Apps.FirstOrDefault(r => r.Exe == exe)?.Action;
+        vm.Search = "Bg";
+        var rows = vm.Handled.Concat(vm.Others).ToList();
+        vm.Toggle(rows[0], false); vm.Toggle(rows[^1], true);
+        Check(rows.Count >= 4 && vm.Selection.Count == rows.Count, "Shift-click picks everything in between");
+        vm.Toggle(rows[1], false); Check(vm.Selection.Count == rows.Count - 1, "one can be unticked again");
+        vm.ClearSelection(); Check(!vm.HasSelection, "cancel clears the ticks");
+        foreach (var x in new[] { "BgPolite.exe", "BgTray.exe", "BgSlow.exe" }) vm.Toggle(Row(x), false);
+        await vm.RefreshApps(); Check(vm.Selection.Count == 3, "ticks survive the list being re-read");
+        var (summary, undo) = vm.ApplyToSelection(AppAction.SlowDown);
+        Check(new[] { "BgPolite.exe", "BgTray.exe", "BgSlow.exe" }.All(x => Now(x) == AppAction.SlowDown) && s8.Config.Apps.Count == 3, "one choice applies to all of them: " + summary);
+        Check(new Store(s8.Folder).Config.Apps.Count == 3 && !vm.HasSelection, "saved, and ticks cleared");
+        undo();
+        Check(Now("BgPolite.exe") == AppAction.Freeze && Now("BgTray.exe") == AppAction.Close && s8.Config.Apps.First(r => r.Exe == "BgTray.exe").Force && Now("BgSlow.exe") == null, "undo puts each one back to what it was");
+        vm.SelectAll(vm.Handled); vm.ApplyToSelection(AppAction.Leave);
+        Check(s8.Config.Apps.Count == 0, "select all, then leave on, clears the list");
+
+        Console.WriteLine("Safety");
+        Check(AppControl.Scan().All(a => !a.Path.StartsWith(@"C:\Windows\", StringComparison.OrdinalIgnoreCase)), "Windows' own programs are never listed");
+        Check(Catalog.IsProtected(@"C:\Program Files\Riot Vanguard\vgtray.exe") && Catalog.IsProtected(@"C:\ProgramData\Microsoft\Windows Defender\Platform\1\MsMpEng.exe"), "anti-cheat and antivirus are protected");
+        var app = AppControl.Scan().First(a => a.Exe == "BgPolite.exe");
+        Check(AppControl.Close(app, true, AppControl.Lineage(app.Pids)) == CloseOutcome.KeptOpen && Count("BgPolite.exe") == 1, "an app that started the game is never closed");
+        File.WriteAllText(Path.Combine(work, "full", "settings.json"), "{ broken");
+        Check(new Store(Path.Combine(work, "full")).Config.Games.Count == 0 && File.Exists(Path.Combine(work, "full", "settings.json.unreadable")), "damaged settings don't stop it opening, and a copy is kept");
+    }
+
+    /// <summary>Read-only look at the real PC: screens, whether Windows accepts the switch, sound outputs and installed games.</summary>
+    static void Look()
+    {
+        foreach (var s in Displays.List()) Console.WriteLine($"{s}\n   only={Displays.CanSwitch(s.Id, true)} main={Displays.CanSwitch(s.Id, false)} best={Displays.BestRefresh(s.GdiName)}");
+        Console.WriteLine($"current layout can be restored: {Displays.CanRestore(Displays.Capture())}");
+        foreach (var a in Audio.List()) Console.WriteLine(a);
+        Console.WriteLine($"default {Audio.DefaultId()}  plan {Proc.PowerPlan()}");
+        foreach (var g in GameFinder.FindAll()) Console.WriteLine($"{g.Source,-10} {g.Name,-40} {g.ExePath}  [{g.Launch}] cover={g.Cover != ""}");
+        var c = Stopwatch.StartNew();
+        for (var i = 0; i < 20; i++) Proc.Snapshot();
+        Console.WriteLine($"snapshot {c.Elapsed.TotalMilliseconds / 20:0.00} ms");
+        foreach (var a in AppControl.Scan().OrderByDescending(a => a.Memory))
+            Console.WriteLine($"{a.Memory >> 20,5} MB {a.Pids.Count,3} {(a.NeedsAdmin ? "admin" : "     ")} {(a.HasWindow ? "win" : "   ")} {a.Exe,-34} {Catalog.Find(a.Exe)?.Advice}");
+    }
+
+    static void Pump(int ms)
+    {
+        var f = new DispatcherFrame();
+        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+        t.Tick += (_, _) => { t.Stop(); f.Continue = false; };
+        t.Start(); Dispatcher.PushFrame(f);
+    }
+
+    static void Snap(MainWindow w, string name)
+    {
+        Pump(400);
+        var root = (FrameworkElement)w.Content;
+        var bmp = new RenderTargetBitmap((int)(root.ActualWidth * 1.25), (int)(root.ActualHeight * 1.25), 120, 120, PixelFormats.Pbgra32);
+        var v = new DrawingVisual();
+        using (var dc = v.RenderOpen())
+        {
+            var r = new Rect(0, 0, root.ActualWidth, root.ActualHeight);
+            dc.DrawRectangle(w.Background, null, r);
+            dc.DrawRectangle(new VisualBrush(root) { ViewboxUnits = BrushMappingMode.Absolute, Viewbox = r }, null, r);
+        }
+        bmp.Render(v);
+        var enc = new PngBitmapEncoder(); enc.Frames.Add(BitmapFrame.Create(bmp));
+        using var fs = File.Create(Path.Combine(work, name + ".png"));
+        enc.Save(fs);
+    }
+
+    /// <summary>Draws the readme picture with invented games and screens, so nothing from the PC it runs on is in it.</summary>
+    static void Demo()
+    {
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var app = new App(); app.InitializeComponent();
+        var data = Path.Combine(work, "demo");
+        if (Directory.Exists(data)) Directory.Delete(data, true);
+        Directory.CreateDirectory(data);
+        var store = new Store(data);
+        var games = new (string Name, string Back, string Front, string Shape)[]
+        {
+            ("Harbor Lights", "#1F4E5F", "#F2C14E", "M0,70 L100,70 L100,110 L0,110 Z M46,20 L54,20 L58,70 L42,70 Z"),
+            ("Rally North", "#B5452C", "#F6E7CB", "M20,120 L44,20 L56,20 L80,120 Z"),
+            ("Deep Orchard", "#2F5D3A", "#E9A03B", "M50,25 A30,30 0 1 0 50.1,25 Z M46,84 L54,84 L54,120 L46,120 Z"),
+            ("Paper Satellites", "#3B3561", "#F1F6F4", "M10,60 L90,30 L55,100 L48,72 Z"),
+            ("Tiny Foundry", "#7A5C3E", "#FFD27D", "M15,60 L40,45 L40,60 L65,45 L65,60 L90,45 L90,115 L15,115 Z"),
+            ("Night Ferry", "#16324F", "#8FC1E3", "M10,80 L90,80 L78,105 L22,105 Z M35,55 L65,55 L65,76 L35,76 Z"),
+            ("Goalkeeper 27", "#2E7D6B", "#F1F6F4", "M12,40 L88,40 L88,105 L80,105 L80,48 L20,48 L20,105 L12,105 Z"),
+        };
+        foreach (var g in games)
+        {
+            var v = new DrawingVisual();
+            using (var dc = v.RenderOpen())
+            {
+                Brush B(string c) => new SolidColorBrush((Color)ColorConverter.ConvertFromString(c));
+                dc.DrawRectangle(B(g.Back), null, new Rect(0, 0, 300, 400));
+                dc.PushTransform(new ScaleTransform(3, 3)); dc.DrawGeometry(B(g.Front), null, Geometry.Parse(g.Shape)); dc.Pop();
+            }
+            var bmp = new RenderTargetBitmap(300, 400, 96, 96, PixelFormats.Pbgra32); bmp.Render(v);
+            var file = Path.Combine(data, g.Name + ".png");
+            var enc = new PngBitmapEncoder(); enc.Frames.Add(BitmapFrame.Create(bmp));
+            using (var fs = File.Create(file)) enc.Save(fs);
+            store.Config.Games.Add(new GameEntry { Name = g.Name, ExePath = $@"C:\Games\{g.Name}\game.exe", Cover = file });
+        }
+        store.Config.Settings.ScreenId = "tv"; store.Config.Settings.ScreenName = "Living room TV";
+        for (var i = 1; i <= 6; i++) store.Config.Apps.Add(new AppRule { Exe = $"example{i}.exe", Name = $"Example {i}", Action = AppAction.Close });
+        var fake = new FakeDesktop();
+        var w = new MainWindow(app, store, new Engine(store, fake)) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowActivated = false, ShowInTaskbar = false };
+        w.Show(); Pump(2500);
+        w.ViewModel.RefreshScreens(fake.Screens()); w.ViewModel.EngineChanged(); w.DrawMap();
+        Snap(w, "demo");
+        Environment.Exit(0);
+    }
+
+    /// <summary>Draws each page off-screen with this PC's real apps and games. Uses a throwaway settings folder.</summary>
+    static void Shots()
+    {
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var app = new App(); app.InitializeComponent();
+        var data = Path.Combine(work, "shots");
+        if (Directory.Exists(data)) Directory.Delete(data, true);
+        var store = new Store(data);
+        var fake = new FakeDesktop();
+        var engine = new Engine(store, fake);
+        var w = new MainWindow(app, store, engine) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowActivated = false, ShowInTaskbar = false };
+        w.Show(); Pump(4000);
+        Snap(w, "1-first-run");
+        w.ViewModel.AddGames(GameFinder.FindAll());
+        w.Tabs.SelectedIndex = 2; Pump(3000); Snap(w, "2-apps-suggest");
+        foreach (var a in w.ViewModel.Others.Where((_, i) => i is 1 or 2 or 4).ToList()) w.ViewModel.Toggle(a, false);
+        Snap(w, "9-apps-selected"); w.ViewModel.ClearSelection();
+        w.ViewModel.AcceptSuggestions(); Pump(500); Snap(w, "3-apps-chosen");
+        w.Tabs.SelectedIndex = 0; Snap(w, "4-home");
+        w.Tabs.SelectedIndex = 1; Snap(w, "5-games");
+        w.Tabs.SelectedIndex = 3; Snap(w, "6-settings");
+        w.Tabs.SelectedIndex = 0; _ = w.ShowPreview(); Pump(3000); Snap(w, "7-preview"); w.Sheet.Visibility = Visibility.Collapsed;
+
+        // Game mode on, drawn with the pretend desktop. All app rules are removed first so nothing real is closed.
+        store.Config.Apps.Clear(); store.Config.Services.Clear();
+        fake.ListReal = true;
+        var game = store.Config.Games.First(g => g.Name.StartsWith("Euro") || g.Cover != ""); game.HandleApps = false;
+        _ = engine.StartAsync(game, launch: false); Pump(3000);
+        Snap(w, "8-playing");
+        Environment.Exit(0);
+    }
+}
