@@ -56,4 +56,6 @@ The tests use dummy apps and a pretend desktop, so they don't close your apps or
     dotnet build tests/Tests -c Release -o out/tests
     out/tests/Backstage.Tests.exe test <full path to out/dummy> <full path to an empty folder>
 
-The Red Hat Display and Red Hat Text fonts are included under the [SIL Open Font License](src/Assets/OFL.txt).
+## License
+
+Backstage is under the [MIT License](LICENSE). The Red Hat Display and Red Hat Text fonts it includes are under the [SIL Open Font License](src/Assets/OFL.txt).
