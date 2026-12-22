@@ -30,13 +30,13 @@ public partial class App : Application
         DispatcherUnhandledException += (_, x) => { Log.Write(x.Exception); x.Handled = true; };
         TaskScheduler.UnobservedTaskException += (_, x) => { Log.Write(x.Exception); x.SetObserved(); };
 
-        Engine = new Engine(Store, new RealDesktop(a => Dispatcher.Invoke(a)));
+        Engine = new Engine(Store, new RealDesktop(a => Dispatcher.Invoke(a)), new Spotter());
         BuildTray();
         hotkey = new Hotkey(() => Toggle());
         SetHotkey(Store.Config.Settings.Hotkey);
         Startup_.Refresh();
-        try { File.Delete(Path.Combine(AppContext.BaseDirectory, "Backstage.old.exe")); } // left behind by an update made while it was open
-        catch (Exception x) when (x is IOException or UnauthorizedAccessException) { }
+        foreach (var old in Directory.GetFiles(AppContext.BaseDirectory, "Backstage.old*.exe")) // left behind by updates made while it was open
+            try { File.Delete(old); } catch (Exception x) when (x is IOException or UnauthorizedAccessException) { }
 
         Engine.Started += _ => Dispatcher.BeginInvoke(() =>
         {
@@ -44,6 +44,7 @@ public partial class App : Application
             window?.Close(); // nothing of Backstage's own should be drawing during the game
         });
         Engine.Changed += () => Dispatcher.BeginInvoke(UpdateTray);
+        Engine.OfferChanged += () => Dispatcher.BeginInvoke(ShowOffer);
         Engine.Finished += h => Dispatcher.BeginInvoke(() => WelcomeBack(h));
         SessionEnding += (_, _) => Engine.ShutdownRestore();
         _ = Program.Listen(m => Dispatcher.BeginInvoke(() => OnMessage(m)));
@@ -91,8 +92,21 @@ public partial class App : Application
         window.Activate();
     }
 
+    Popup? popup;
+
+    void ShowOffer()
+    {
+        popup?.Close(); popup = null;
+        if (Engine.Offer is not { } offer) return;
+        popup = new Popup(offer, Engine, HotkeyWorks ? Store.Config.Settings.Hotkey : "");
+        popup.Answered += r => _ = Engine.AnswerAsync(offer, r);
+        popup.Appear();
+    }
+
+    /// <summary>The shortcut and the tray menu. While a question is on screen, they answer it with yes.</summary>
     public void Toggle()
     {
+        if (Engine.Offer is { } offer) { _ = Engine.AnswerAsync(offer, Reply.Yes); return; }
         if (Engine.Phase == Phase.Idle) _ = Engine.StartAsync(null, launch: false);
         else if (Engine.Phase == Phase.Playing) _ = Engine.EndAsync();
     }

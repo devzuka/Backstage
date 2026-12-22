@@ -21,6 +21,16 @@ The app isn't code signed, so Windows may show a "Windows protected your PC" war
 
 After that, start a game however you normally do.
 
+## When it asks
+
+Games on your list turn game mode on by themselves. You can change that to "Ask me first" on **Settings**.
+
+If you open a game that isn't on your list, a small pop-up asks whether to turn game mode on. Say yes and the game is added to your list. If you haven't been in a game for 10 minutes while game mode is on, Backstage asks whether to turn it off. It won't turn off by itself while the game is still open.
+
+The pop-up doesn't take the keyboard away from your game. Pressing Ctrl+Alt+G answers yes.
+
+To spot a game, Backstage checks the program's file path, whether it fills the screen, how much it uses the graphics card, and the list of games Windows keeps for Game Bar. It doesn't read the game's memory.
+
 ## What it can do
 
 - Turn off your other screens, or keep them on and make one the main screen

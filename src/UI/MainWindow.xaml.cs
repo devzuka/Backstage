@@ -138,7 +138,7 @@ public partial class MainWindow : Window
     void AddFile(string path, string name)
     {
         var n = vm.AddGames([new GameEntry { Name = name, ExePath = path }]);
-        Say(n == 0 ? $"{name} is already in your games." : $"{name} added. Game mode turns on the next time it starts.");
+        Say(n == 0 ? $"{name} is already in your games." : $"{name} added. Backstage will notice the next time it starts.");
     }
 
     void GameMenu_Click(object sender, RoutedEventArgs e)

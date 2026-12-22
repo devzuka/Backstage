@@ -41,12 +41,21 @@ public sealed class RealDesktop(Action<Action> onUi) : IDesktop
 }
 
 /// <summary>Watches for games, sets the PC up when one starts, and puts everything back afterwards.</summary>
-public sealed class Engine(Store store, IDesktop desktop)
+public sealed class Engine(Store store, IDesktop desktop, ISpotter? spotter = null)
 {
     static readonly Guid HighPerformance = new("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
 
     readonly SemaphoreSlim gate = new(1, 1);
     readonly HashSet<string> ignoreUntilClosed = new();
+    /// <summary>Listed games that were already open when Backstage started. It asks about these instead of switching screens unannounced.</summary>
+    readonly HashSet<string> openAtStart = new();
+    /// <summary>Program files the user has said "not now" to. Forgotten when the program closes.</summary>
+    readonly HashSet<string> declined = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>A game that isn't on the list, being followed because game mode was turned on by hand.</summary>
+    GameEntry? guest;
+    DateTime awaySince;
+    TimeSpan awayWait;
+    bool keepOn;
     readonly CancellationTokenSource stop = new();
     volatile bool awaitingLaunch;
     DateTime launchDeadline, lastSeen, screenMissingSince;
@@ -55,6 +64,7 @@ public sealed class Engine(Store store, IDesktop desktop)
     public TimeSpan Poll { get; init; } = TimeSpan.FromSeconds(2);
     public TimeSpan LaunchPatience { get; init; } = TimeSpan.FromMinutes(4);
     public int ReopenGapMs { get; init; } = 600;
+    public TimeSpan DoneAfter { get; init; } = TimeSpan.FromMinutes(10);
 
     public Phase Phase { get; private set; }
     public SessionRecord? Session { get; private set; }
@@ -64,6 +74,10 @@ public sealed class Engine(Store store, IDesktop desktop)
     public event Action<HistoryEntry>? Finished;
     public event Action<SessionRecord>? Started;
 
+    /// <summary>The question waiting for an answer, if there is one.</summary>
+    public Suggestion? Offer { get; private set; }
+    public event Action? OfferChanged;
+
     Config Config => store.Config;
 
     void Say(string status) { Status = status; Changed?.Invoke(); }
@@ -72,10 +86,9 @@ public sealed class Engine(Store store, IDesktop desktop)
 
     // ---- Watching ----
 
-    /// <summary>Begins watching. Games that are already running are left alone until the next time they start.</summary>
     public void Watch()
     {
-        lock (ignoreUntilClosed) foreach (var g in RunningGames().Keys) ignoreUntilClosed.Add(g.Id);
+        foreach (var g in RunningGames(Proc.Snapshot()).Keys) openAtStart.Add(g.Id);
         _ = Task.Run(async () =>
         {
             while (!stop.IsCancellationRequested)
@@ -100,24 +113,31 @@ public sealed class Engine(Store store, IDesktop desktop)
         .Where(p => Proc.PathOf(p.Pid) is not { } path || path.Equals(g.ExePath, StringComparison.OrdinalIgnoreCase))
         .Select(p => p.Pid).ToList();
 
-    Dictionary<GameEntry, List<int>> RunningGames()
+    static bool IsRunning(string exe, List<ProcItem> snapshot) => PidsOf(new GameEntry { ExePath = exe }, snapshot).Count > 0;
+
+    Dictionary<GameEntry, List<int>> RunningGames(List<ProcItem> snapshot)
     {
-        var snapshot = Proc.Snapshot();
         GameEntry[] games; lock (Config) games = Config.Games.ToArray();
         return games.Where(g => g.ExePath != "").Select(g => (g, pids: PidsOf(g, snapshot))).Where(x => x.pids.Count > 0).ToDictionary(x => x.g, x => x.pids);
     }
 
     async Task Tick()
     {
-        var running = RunningGames();
+        var snapshot = Proc.Snapshot();
+        var running = RunningGames(snapshot);
         lock (ignoreUntilClosed) ignoreUntilClosed.RemoveWhere(id => running.Keys.All(g => g.Id != id));
+        openAtStart.RemoveWhere(id => running.Keys.All(g => g.Id != id));
+        lock (declined) declined.RemoveWhere(exe => !IsRunning(exe, snapshot));
 
         if (Phase == Phase.Idle)
         {
-            if (Config.Settings.Paused) return;
-            GameEntry? next;
-            lock (ignoreUntilClosed) next = running.Keys.FirstOrDefault(g => g.Enabled && !ignoreUntilClosed.Contains(g.Id));
-            if (next != null) await StartAsync(next, launch: false);
+            if (Offer is { } open && !IsRunning(open.Exe, snapshot)) SetOffer(null); // closed before the question was answered
+            GameEntry? next = null;
+            if (!Config.Settings.Paused)
+                lock (ignoreUntilClosed) next = running.Keys.FirstOrDefault(g => g.Enabled && !ignoreUntilClosed.Contains(g.Id) && !Declined(g.ExePath));
+            if (next == null) { LookForOthers(snapshot); return; }
+            if (Config.Settings.AskFirst || openAtStart.Contains(next.Id)) SetOffer(new(true, next));
+            else await StartAsync(next, launch: false);
             return;
         }
         if (Phase != Phase.Playing || Session is not { } s) return;
@@ -128,19 +148,100 @@ public sealed class Engine(Store store, IDesktop desktop)
         {
             // Game mode was turned on by hand. If a known game shows up, follow it.
             var joined = running.Keys.FirstOrDefault(g => g.Enabled);
-            if (joined == null) return;
-            s.GameId = joined.Id; s.GameName = joined.Name; lastSeen = DateTime.UtcNow;
-            Persist(); Say("");
+            if (joined == null && guest == null && spotter?.Spot() is { } found)
+            {
+                GameEntry[] games; lock (Config) games = Config.Games.ToArray();
+                joined = GameGuess.Listed(games, found.ExePath);
+                if (joined != null && !joined.ExePath.Equals(found.ExePath, StringComparison.OrdinalIgnoreCase)) { joined.ExePath = found.ExePath; store.Save(); }
+                if (joined == null) { guest = found; s.GameName = found.Name; lastSeen = DateTime.UtcNow; Persist(); Say(""); }
+            }
+            if (joined != null)
+            {
+                guest = null;
+                s.GameId = joined.Id; s.GameName = joined.Name; lastSeen = DateTime.UtcNow;
+                Persist(); Say("");
+                return;
+            }
+            if (guest == null) { CheckIfDone(null, away: true); return; }
+        }
+        var current = guest ?? running.Keys.FirstOrDefault(g => g.Id == s.GameId);
+        if (current != null && (guest == null || IsRunning(guest.ExePath, snapshot)))
+        {
+            lastSeen = DateTime.UtcNow; awaitingLaunch = false;
+            CheckIfDone(current, away: !InFront(current));
             return;
         }
-        if (running.Keys.Any(g => g.Id == s.GameId)) { lastSeen = DateTime.UtcNow; awaitingLaunch = false; return; }
         if (awaitingLaunch)
         {
             if (DateTime.UtcNow < launchDeadline) return;
             Note($"{s.GameName} didn't start within {LaunchPatience.TotalMinutes:0} minutes, so everything was put back.");
-            await EndAsync();
+            await EndAsync(gameClosed: true);
         }
-        else if (DateTime.UtcNow - lastSeen > TimeSpan.FromSeconds(Config.Settings.GraceSeconds)) await EndAsync();
+        else if (DateTime.UtcNow - lastSeen > TimeSpan.FromSeconds(Config.Settings.GraceSeconds)) await EndAsync(gameClosed: true);
+    }
+
+    // ---- Asking ----
+
+    bool Declined(string exe) { lock (declined) return declined.Contains(exe); }
+
+    void SetOffer(Suggestion? s)
+    {
+        if (s == null ? Offer == null : Offer is { } o && o.TurnOn == s.TurnOn && o.Exe.Equals(s.Exe, StringComparison.OrdinalIgnoreCase)) return;
+        Offer = s;
+        OfferChanged?.Invoke();
+    }
+
+    /// <summary>Looks for a game the list doesn't cover: one that was never added, or one that now runs from a different file.</summary>
+    void LookForOthers(List<ProcItem> snapshot)
+    {
+        if (!Config.Settings.NoticeNew || Offer != null || spotter?.Spot() is not { } found || Declined(found.ExePath) || !IsRunning(found.ExePath, snapshot)) return;
+        GameEntry[] games; lock (Config) games = Config.Games.ToArray();
+        if (GameGuess.Listed(games, found.ExePath) is not { } listed) { SetOffer(new(true, found, IsNew: true)); return; }
+        if (listed.ExePath.Equals(found.ExePath, StringComparison.OrdinalIgnoreCase) || !listed.Enabled || Config.Settings.Paused) return;
+        lock (ignoreUntilClosed) if (ignoreUntilClosed.Contains(listed.Id)) return;
+        SetOffer(new(true, listed, CorrectExe: found.ExePath));
+    }
+
+    bool InFront(GameEntry g)
+    {
+        if (spotter == null) return true;
+        if (spotter.FrontPath() is not { } front) return false;
+        return front.Equals(g.ExePath, StringComparison.OrdinalIgnoreCase)
+            || (GameGuess.FolderOf(front) is { } folder && folder.Equals(GameGuess.FolderOf(g.ExePath), StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Asks about turning game mode off after a while without a game in front. It never turns off by itself, because a wrong guess would interrupt someone's game.</summary>
+    void CheckIfDone(GameEntry? game, bool away)
+    {
+        if (spotter == null || keepOn || !Config.Settings.AskWhenDone || !away) { awaySince = default; SetOffer(null); return; }
+        if (awaySince == default) awaySince = DateTime.UtcNow;
+        var gone = DateTime.UtcNow - awaySince;
+        if (gone >= awayWait) SetOffer(new(false, game, AwayMinutes: Math.Max(1, (int)gone.TotalMinutes)));
+    }
+
+    public async Task AnswerAsync(Suggestion asked, Reply reply)
+    {
+        if (!ReferenceEquals(asked, Offer)) return; // already answered or withdrawn
+        SetOffer(null);
+        if (!asked.TurnOn)
+        {
+            if (reply == Reply.Yes) await EndAsync();
+            else if (reply == Reply.NoAnswer) { awayWait = (DateTime.UtcNow - awaySince) * 2; } // ask again, but later
+            else keepOn = true;
+            return;
+        }
+        var game = asked.Game!;
+        if (reply is Reply.No or Reply.NoAnswer) { lock (declined) declined.Add(asked.Exe); return; }
+        lock (Config)
+        {
+            if (asked.CorrectExe != null) game.ExePath = asked.CorrectExe;
+            // "Never" keeps the game on the list, switched off, so it can be changed on the Games page.
+            if (reply == Reply.Never) game.Enabled = false;
+            if (asked.IsNew) Config.Games.Add(game);
+        }
+        store.Save();
+        if (reply == Reply.Yes) await StartAsync(game, launch: false);
+        else Changed?.Invoke();
     }
 
     /// <summary>If the play screen disappears mid-game, bring the other screens back instead of leaving you in the dark.</summary>
@@ -193,6 +294,14 @@ public sealed class Engine(Store store, IDesktop desktop)
         return screens.FirstOrDefault(x => x.Id == id);
     }
 
+    /// <summary>The name of the screen this game would switch to, or null if screens stay as they are.</summary>
+    public string? PlayScreenName(GameEntry game)
+    {
+        try { return ScreenFor(game, desktop.Screens())?.Name; }
+        catch (InvalidOperationException e) { Log.Write(e); return null; }
+    }
+    public int RuleCount { get { lock (Config) return Config.Apps.Count(a => a.Action != AppAction.Leave); } }
+
     public AudioOutput? SoundFor(ScreenInfo? screen)
     {
         var want = Config.Settings.Sound;
@@ -212,6 +321,8 @@ public sealed class Engine(Store store, IDesktop desktop)
             if (Phase != Phase.Idle) return false;
             Phase = Phase.Starting;
             appsPutAway = 0; screenMissingSince = default;
+            guest = null; keepOn = false; awaySince = default; awayWait = DoneAfter;
+            SetOffer(null);
             Session = new SessionRecord { GameId = game?.Id ?? "", GameName = game?.Name ?? "", StartedAt = DateTime.Now, BootTime = BootTime() };
             Say("Getting ready");
             Persist();
@@ -371,13 +482,17 @@ public sealed class Engine(Store store, IDesktop desktop)
     // ---- Restoring ----
 
     /// <summary>Ends game mode. If the game is still open it won't trigger again until its next start.</summary>
-    public async Task EndAsync()
+    public async Task EndAsync(bool gameClosed = false)
     {
         await gate.WaitAsync();
         try
         {
             if (Phase != Phase.Playing || Session == null) return;
-            if (Session.GameId != "") lock (ignoreUntilClosed) ignoreUntilClosed.Add(Session.GameId);
+            if (!gameClosed)
+            {
+                if (Session.GameId != "") lock (ignoreUntilClosed) ignoreUntilClosed.Add(Session.GameId);
+                if (guest != null) lock (declined) declined.Add(guest.ExePath);
+            }
             await RestoreCurrent(trusted: true, sameBoot: true);
         }
         finally { gate.Release(); }
@@ -444,7 +559,8 @@ public sealed class Engine(Store store, IDesktop desktop)
         };
         if (trusted) store.AddHistory(entry); // an interrupted session's length isn't known
         store.ClearSession();
-        Session = null;
+        Session = null; guest = null;
+        SetOffer(null);
         Phase = Phase.Idle;
         Say("");
         if (trusted) Finished?.Invoke(entry);

@@ -174,6 +174,37 @@ public static unsafe class Proc
         return map;
     }
 
+    [StructLayout(LayoutKind.Sequential)] public struct Box { public int L, T, R, B; }
+    [StructLayout(LayoutKind.Sequential)] struct MonitorInfo { public int Cb; public Box All, Work; public uint Flags; }
+    [DllImport("user32")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32")] static extern bool GetWindowRect(IntPtr h, out Box b);
+    [DllImport("user32")] static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+    [DllImport("user32")] static extern bool GetMonitorInfoW(IntPtr m, ref MonitorInfo i);
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder s, int max);
+
+    public readonly record struct FrontWindow(int Pid, bool FullScreen, string Title);
+
+    /// <summary>The window being used right now. "Full screen" means it covers the whole screen and has no title bar.</summary>
+    public static FrontWindow Front()
+    {
+        var h = GetForegroundWindow();
+        if (h == 0) return default;
+        GetWindowThreadProcessId(h, out var pid);
+        var i = new MonitorInfo { Cb = sizeof(MonitorInfo) };
+        var full = GetWindowRect(h, out var w) && GetMonitorInfoW(MonitorFromWindow(h, 2), ref i)
+            && w.L <= i.All.L && w.T <= i.All.T && w.R >= i.All.R && w.B >= i.All.B && (GetWindowLongPtr(h, -16) & 0xC00000) != 0xC00000;
+        var title = new StringBuilder(200); GetWindowTextW(h, title, title.Capacity);
+        return new(pid, full, title.ToString());
+    }
+
+    /// <summary>The free area, in real pixels, of the screen that has the window being used.</summary>
+    public static Box FrontWorkArea()
+    {
+        var i = new MonitorInfo { Cb = sizeof(MonitorInfo) };
+        GetMonitorInfoW(MonitorFromWindow(GetForegroundWindow(), 1), ref i);
+        return i.Work;
+    }
+
     const nint CloseApp = 1; // ENDSESSION_CLOSEAPP: "save your state and exit", the same request Windows Update uses
 
     /// <summary>True: fine to close. False: the app refused. Null: it didn't answer, usually because it is showing a save prompt.</summary>
@@ -227,4 +258,48 @@ public static unsafe class Proc
         try { return Marshal.PtrToStructure<Guid>(p); } finally { LocalFree(p); }
     }
     public static bool SetPowerPlan(Guid g) => PowerSetActiveScheme(0, ref g) == 0;
+}
+
+/// <summary>How hard one program is working the graphics card, from the same counters Task Manager shows.</summary>
+public sealed unsafe class GpuMeter : IDisposable
+{
+    [StructLayout(LayoutKind.Sequential)] struct Item { public char* Name; public uint Status; public double Value; }
+    [DllImport("pdh", CharSet = CharSet.Unicode)] static extern uint PdhOpenQueryW(string? source, nint user, out nint query);
+    [DllImport("pdh", CharSet = CharSet.Unicode)] static extern uint PdhAddEnglishCounterW(nint query, string path, nint user, out nint counter);
+    [DllImport("pdh")] static extern uint PdhCollectQueryData(nint query);
+    [DllImport("pdh")] static extern uint PdhGetFormattedCounterArrayW(nint counter, uint format, ref uint size, out uint count, void* items);
+    [DllImport("pdh")] static extern uint PdhCloseQuery(nint query);
+
+    nint query; readonly nint counter;
+
+    public GpuMeter()
+    {
+        if (PdhOpenQueryW(null, 0, out query) != 0) { query = 0; return; }
+        if (PdhAddEnglishCounterW(query, @"\GPU Engine(*)\Utilization Percentage", 0, out counter) != 0) { Dispose(); return; }
+        PdhCollectQueryData(query);
+    }
+
+    /// <summary>Average since the last call, so the first call after creating the meter reads low.</summary>
+    public double Percent(int pid)
+    {
+        if (query == 0 || PdhCollectQueryData(query) != 0) return 0;
+        uint size = 0;
+        PdhGetFormattedCounterArrayW(counter, 0x200, ref size, out _, null);
+        if (size == 0) return 0;
+        var buffer = new byte[size]; var sum = 0.0; var mine = $"pid_{pid}_";
+        fixed (byte* p = buffer)
+        {
+            if (PdhGetFormattedCounterArrayW(counter, 0x200, ref size, out var count, p) != 0) return 0;
+            var items = (Item*)p;
+            for (var i = 0; i < count; i++)
+            {
+                if (items[i].Status > 1) continue;
+                var name = new string(items[i].Name);
+                if (name.StartsWith(mine) && name.EndsWith("engtype_3D")) sum += items[i].Value;
+            }
+        }
+        return sum;
+    }
+
+    public void Dispose() { if (query != 0) PdhCloseQuery(query); query = 0; }
 }

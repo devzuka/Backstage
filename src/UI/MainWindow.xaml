@@ -45,7 +45,7 @@
           </StackPanel>
           <ComboBox Grid.Column="2" ItemsSource="{Binding Screens}" SelectedItem="{Binding Screen}" AutomationProperties.Name="Screen for this game" ToolTip="Which screen this game uses"/>
           <StackPanel Grid.Column="3" Orientation="Horizontal" Margin="16,0,4,0">
-            <CheckBox IsChecked="{Binding Enabled}" ToolTip="Turn game mode on when this game starts" AutomationProperties.Name="Turn game mode on when this game starts"/>
+            <CheckBox IsChecked="{Binding Enabled}" ToolTip="Notice when this game starts" AutomationProperties.Name="Notice when this game starts"/>
           </StackPanel>
           <StackPanel Grid.Column="4" Orientation="Horizontal">
             <Button Style="{StaticResource Glyph}" Content="&#xE768;" Click="Play_Click" ToolTip="Set up and play" AutomationProperties.Name="{Binding PlayName}"/>
@@ -165,7 +165,7 @@
         <DockPanel Margin="28,14,14,0">
           <StackPanel DockPanel.Dock="Top" Margin="0,0,14,18">
             <TextBlock Text="Games" Style="{StaticResource Title}"/>
-            <TextBlock Style="{StaticResource Quiet}" Margin="0,6,0,16" MaxWidth="640" HorizontalAlignment="Left">Starting one of these turns game mode on, however you open it. Playing from Backstage switches the screen first, so the game opens in the right place.</TextBlock>
+            <TextBlock Style="{StaticResource Quiet}" Margin="0,6,0,16" MaxWidth="640" HorizontalAlignment="Left">Backstage notices when one of these starts, however you open it. Playing from Backstage switches the screen first, so the game opens in the right place.</TextBlock>
             <StackPanel Orientation="Horizontal">
               <Button Content="Find my games" Style="{StaticResource Primary}" Click="Find_Click"/>
               <Button Content="Add one that's running" Margin="10,0,0,0" Click="AddRunning_Click"/>
@@ -248,7 +248,9 @@
             <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Use the fastest refresh rate" Tag="{Binding RefreshNote}"><CheckBox IsChecked="{Binding BestRefresh}"/></ContentControl>
 
             <TextBlock Text="While you play" Style="{StaticResource Section}" Margin="0,18,0,10"/>
-            <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Start automatically" Tag="Turn game mode on when one of your games opens."><CheckBox IsChecked="{Binding Automatic}"/></ContentControl>
+            <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="When you open one of your games" Tag="Your games are the ones on the Games page."><ComboBox Width="200" ItemsSource="{Binding OpenChoices}" SelectedItem="{Binding WhenOpened}"/></ContentControl>
+            <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Notice other games" Tag="If you open a game that isn't on your list, Backstage asks whether to turn game mode on."><CheckBox IsChecked="{Binding NoticeNew}"/></ContentControl>
+            <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Ask when you seem done" Tag="If you haven't been in a game for 10 minutes, Backstage asks whether to turn game mode off."><CheckBox IsChecked="{Binding AskWhenDone}"/></ContentControl>
             <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Keep the screen awake" Tag="Windows ignores controller input, so the screen could turn off while you play with one."><CheckBox IsChecked="{Binding KeepAwake}"/></ContentControl>
             <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="High performance power plan" Tag="Only useful if your PC normally runs on Balanced or Power saver."><CheckBox IsChecked="{Binding HighPerformance}"/></ContentControl>
             <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Wait before putting things back" Tag="Gives a game time to restart itself or reopen after a crash."><ComboBox Width="160" ItemsSource="{Binding GraceChoices}" SelectedItem="{Binding Grace}"/></ContentControl>

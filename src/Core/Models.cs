@@ -51,7 +51,14 @@ public sealed class Settings
     public int GraceSeconds { get; set; } = 10;
     public bool Notify { get; set; } = true;
     public string Hotkey { get; set; } = "Ctrl+Alt+G";
+    /// <summary>Do nothing when a listed game opens.</summary>
     public bool Paused { get; set; }
+    /// <summary>Ask before turning game mode on for a listed game.</summary>
+    public bool AskFirst { get; set; }
+    /// <summary>Ask about games that aren't on the list.</summary>
+    public bool NoticeNew { get; set; } = true;
+    /// <summary>Ask whether to turn game mode off when nobody seems to be playing.</summary>
+    public bool AskWhenDone { get; set; } = true;
 }
 
 public sealed class Config

@@ -185,7 +185,14 @@ public sealed class MainVM : Observable
     public bool BestRefresh { get => S.BestRefresh; set { S.BestRefresh = value; Save(); Raise(); } }
     public bool KeepAwake { get => S.KeepAwake; set { S.KeepAwake = value; Save(); Raise(); } }
     public bool HighPerformance { get => S.HighPerformance; set { S.HighPerformance = value; Save(); Raise(); } }
-    public bool Automatic { get => !S.Paused; set { S.Paused = !value; Save(); Raise(); } }
+    public Choice[] OpenChoices { get; } = { new("auto", "Turn game mode on"), new("ask", "Ask me first"), new("off", "Do nothing") };
+    public Choice? WhenOpened
+    {
+        get => OpenChoices[S.Paused ? 2 : S.AskFirst ? 1 : 0];
+        set { if (value != null) { S.Paused = value.Id == "off"; S.AskFirst = value.Id == "ask"; Save(); Raise(); } }
+    }
+    public bool NoticeNew { get => S.NoticeNew; set { S.NoticeNew = value; Save(); Raise(); } }
+    public bool AskWhenDone { get => S.AskWhenDone; set { S.AskWhenDone = value; Save(); Raise(); } }
     public bool Notify { get => S.Notify; set { S.Notify = value; Save(); Raise(); } }
     public bool WithWindows { get => Startup_.Enabled; set { Startup_.Enabled = value; Raise(); } }
     public Choice[] GraceChoices { get; } = { new("5", "5 seconds"), new("10", "10 seconds"), new("30", "30 seconds"), new("60", "1 minute"), new("180", "3 minutes") };
@@ -233,7 +240,7 @@ public sealed class MainVM : Observable
                 return notes.Length == 0 ? t : t + "\n" + string.Join("\n", notes);
             }
             if (Store.Config.Games.Count == 0) return "Backstage sets up your PC when one of them starts and puts everything back when you quit.";
-            if (S.Paused) return "Automatic start is off. Use the button or your shortcut to turn on game mode.";
+            if (S.Paused) return "Opening one of your games won't turn game mode on. Use the button or your shortcut.";
             if (HandledCount == 0) return "No background apps are chosen yet. Pick the ones you don't need on the Apps page.";
             return "Everything comes back when you quit.";
         }

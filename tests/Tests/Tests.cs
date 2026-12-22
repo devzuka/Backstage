@@ -33,6 +33,14 @@ sealed class FakeDesktop : IDesktop
     public void KeepAwake(bool on) => Awake = on;
 }
 
+/// <summary>Says a program is a game in front when told to.</summary>
+sealed class FakeSpotter : ISpotter
+{
+    public GameEntry? Game; public string? Front;
+    public GameEntry? Spot() => Game;
+    public string? FrontPath() => Front;
+}
+
 static class Tests
 {
     static int failed, passed;
@@ -75,6 +83,8 @@ static class Tests
         Log.File = Path.Combine(work, "problems.log"); File.Delete(Log.File);
         if (args[0] == "shots") { Shots(); return 0; }
         if (args[0] == "demo") { Demo(); return 0; }
+        if (args[0] == "spot") { Spot(); return 0; }
+        if (args[0] == "popups") { Popups(); return 0; }
         if (args[0] == "look") { Look(); return 0; }
         foreach (var n in new[] { "TestGame", "BgPolite", "BgTray", "BgUnsaved", "BgForced", "BgStubborn", "BgFrozen", "BgSlow" })
             File.Copy(Path.Combine(dir, "Dummy.exe"), Path.Combine(dir, n + ".exe"), true);
@@ -210,6 +220,88 @@ static class Tests
         vm.SelectAll(vm.Handled); vm.ApplyToSelection(AppAction.Leave);
         Check(s8.Config.Apps.Count == 0, "select all, then leave on, clears the list");
 
+        Console.WriteLine("Telling games from other programs");
+        bool Judge(string path, bool win = false, bool full = false, double gpu = 0) => GameGuess.IsGame(new(path, win, full, gpu));
+        Check(Judge(@"D:\Odd\Place\thing.exe", win: true), "a game Windows has recognised");
+        Check(Judge(@"C:\Steam\steamapps\common\Hades\x64\Hades.exe", gpu: 12), "a windowed Steam game");
+        Check(!Judge(@"C:\Steam\steamapps\common\Hades\x64\Hades.exe"), "a Steam program that draws nothing isn't one");
+        Check(Judge(@"D:\Odd\Place\thing.exe", full: true, gpu: 70), "full screen and working the graphics card");
+        Check(!Judge(@"D:\Odd\Place\thing.exe", gpu: 90), "a busy program in a window isn't one");
+        Check(!Judge(@"C:\Program Files\Google\Chrome\Application\chrome.exe", full: true, gpu: 60) && !Judge(@"C:\Apps\vlc.exe", full: true, gpu: 60), "full-screen video isn't one");
+        Check(!Judge(@"C:\Games\Foo\FooLauncher.exe", win: true) && !Judge(@"C:\Users\a\AppData\Local\Roblox\RobloxStudioBeta.exe", win: true), "launchers and editors aren't");
+        var moved = new[] { new GameEntry { Name = "A", ExePath = @"C:\Steam\steamapps\common\Foo\Foo.exe" }, new GameEntry { Name = "B", ExePath = @"C:\gone\v1\Blox.exe" } };
+        Check(GameGuess.Listed(moved, @"C:\Steam\steamapps\common\Foo\Bin\Foo-Win64-Shipping.exe") == moved[0] && GameGuess.Listed(moved, @"C:\gone\v2\Blox.exe") == moved[1]
+            && GameGuess.Listed(moved, @"C:\Steam\steamapps\common\Bar\Bar.exe") == null, "a listed game is recognised after it moves");
+        using (var meter = new GpuMeter()) { await Task.Delay(300); var busy = Process.GetProcessesByName("dwm").Concat(Process.GetProcessesByName("explorer")).Sum(p => meter.Percent(p.Id)); Check(busy is >= 0 and < 1000, $"graphics card use can be read ({busy:0.0}%)"); }
+
+        Console.WriteLine("Asking first");
+        (Store, Engine, FakeSpotter) MakeAsk(string name, Action<Config> set)
+        {
+            var (st, _, d) = Make(name, set); var sp = new FakeSpotter();
+            return (st, new Engine(st, d, sp) { Poll = TimeSpan.FromMilliseconds(120), ReopenGapMs = 20, DoneAfter = TimeSpan.FromSeconds(1.5) }, sp);
+        }
+        async Task CloseGame() { foreach (var p in Find("TestGame.exe")) p.Kill(); await Until(() => Count("TestGame.exe") == 0); }
+        var exe = Path.Combine(dir, "TestGame.exe");
+        await CloseGame();
+
+        var (s9, e9, sp9) = MakeAsk("asknew", _ => { });
+        var changes = 0; e9.OfferChanged += () => changes++;
+        e9.Watch();
+        Run("TestGame.exe", "polite"); sp9.Game = Game(); sp9.Front = exe;
+        Check(await Until(() => e9.Offer is { TurnOn: true, IsNew: true }) && e9.Phase == Phase.Idle, "a game that isn't on the list: asks, and changes nothing yet");
+        await Task.Delay(700); Check(changes == 1, "asks once, not on every look");
+        await e9.AnswerAsync(e9.Offer!, Reply.No); await Task.Delay(800);
+        Check(e9.Offer == null && s9.Config.Games.Count == 0, "\"not now\" is remembered while the game is open");
+        await CloseGame(); await Task.Delay(500); Run("TestGame.exe", "polite");
+        Check(await Until(() => e9.Offer != null), "asks again the next time it opens");
+        sp9.Game = null; await CloseGame();
+        Check(await Until(() => e9.Offer == null), "the question goes away if the game closes");
+        Run("TestGame.exe", "polite"); sp9.Game = Game(); await Until(() => e9.Offer != null);
+        await e9.AnswerAsync(e9.Offer!, Reply.Yes);
+        Check(e9.Phase == Phase.Playing && s9.Config.Games.Count == 1 && e9.Offer == null, "\"turn on\" starts game mode and adds the game");
+        await CloseGame(); Check(await Until(() => e9.Phase == Phase.Idle), "and it ends with the game");
+        Run("TestGame.exe", "polite"); Check(await Until(() => e9.Phase == Phase.Playing), "next time it starts without asking");
+        await CloseGame(); await Until(() => e9.Phase == Phase.Idle); e9.StopWatching();
+
+        var (s10, e10, sp10) = MakeAsk("asknever", _ => { }); e10.Watch();
+        Run("TestGame.exe", "polite"); sp10.Game = Game(); await Until(() => e10.Offer != null);
+        await e10.AnswerAsync(e10.Offer!, Reply.Never); await Task.Delay(600);
+        await CloseGame(); await Task.Delay(400); Run("TestGame.exe", "polite"); await Task.Delay(900);
+        Check(e10.Offer == null && e10.Phase == Phase.Idle && s10.Config.Games is [{ Enabled: false }], "\"don't ask\" sticks, and the game is on the list switched off");
+        await CloseGame(); e10.StopWatching();
+
+        var (_, e11, _) = MakeAsk("askfirst", c => { c.Games.Add(Game()); c.Settings.AskFirst = true; }); e11.Watch();
+        Run("TestGame.exe", "polite");
+        Check(await Until(() => e11.Offer is { TurnOn: true, IsNew: false }) && e11.Phase == Phase.Idle, "\"ask me first\" asks for listed games too");
+        await CloseGame(); e11.StopWatching();
+
+        Run("TestGame.exe", "polite"); await Until(() => Count("TestGame.exe") == 1);
+        var (_, e12, _) = MakeAsk("already", c => c.Games.Add(Game())); e12.Watch();
+        Check(await Until(() => e12.Offer != null) && e12.Phase == Phase.Idle, "a game already open when Backstage starts: asks instead of switching screens unannounced");
+        e12.StopWatching();
+
+        var (s13, e13, sp13) = MakeAsk("off", c => { c.Games.Add(Game()); c.Settings.Paused = true; }); sp13.Game = Game(); e13.Watch(); await Task.Delay(900);
+        Check(e13.Offer == null && e13.Phase == Phase.Idle, "\"do nothing\" stays quiet"); e13.StopWatching();
+        await CloseGame();
+
+        Console.WriteLine("Noticing when you're done");
+        var (_, e14, sp14) = MakeAsk("done", c => c.Games.Add(Game())); e14.Watch();
+        sp14.Front = exe; Run("TestGame.exe", "polite"); await Until(() => e14.Phase == Phase.Playing); await Task.Delay(2200);
+        Check(e14.Offer == null, "nothing is asked while the game is in front");
+        sp14.Front = @"C:\other.exe"; Check(await Until(() => e14.Offer is { TurnOn: false }), "asks after a while away from the game");
+        sp14.Front = exe; Check(await Until(() => e14.Offer == null), "the question goes away when you return to it");
+        sp14.Front = @"C:\other.exe"; await Until(() => e14.Offer != null);
+        await e14.AnswerAsync(e14.Offer!, Reply.No); await Task.Delay(2500);
+        Check(e14.Offer == null && e14.Phase == Phase.Playing, "\"keep it on\" keeps it on and doesn't ask again");
+        await CloseGame(); Check(await Until(() => e14.Phase == Phase.Idle), "it still ends when the game closes"); e14.StopWatching();
+
+        var (_, e15, sp15) = MakeAsk("byhand", _ => { }); e15.Watch(); await e15.StartAsync(null, false);
+        Check(await Until(() => e15.Offer is { TurnOn: false, Game: null }), "turned on by hand with no game: asks if you're still playing");
+        await e15.AnswerAsync(e15.Offer!, Reply.Yes); Check(e15.Phase == Phase.Idle, "\"turn off\" ends it");
+        await e15.StartAsync(null, false); Run("TestGame.exe", "polite"); sp15.Game = Game(); sp15.Front = exe;
+        Check(await Until(() => e15.Session?.GameName == "Test Game"), "turned on by hand, then a game opens: follows it");
+        sp15.Game = null; await CloseGame(); Check(await Until(() => e15.Phase == Phase.Idle), "and ends when it closes"); e15.StopWatching();
+
         Console.WriteLine("Safety");
         Check(AppControl.Scan().All(a => !a.Path.StartsWith(@"C:\Windows\", StringComparison.OrdinalIgnoreCase)), "Windows' own programs are never listed");
         Check(Catalog.IsProtected(@"C:\Program Files\Riot Vanguard\vgtray.exe") && Catalog.IsProtected(@"C:\ProgramData\Microsoft\Windows Defender\Platform\1\MsMpEng.exe"), "anti-cheat and antivirus are protected");
@@ -242,7 +334,7 @@ static class Tests
         t.Start(); Dispatcher.PushFrame(f);
     }
 
-    static void Snap(MainWindow w, string name)
+    static void Snap(Window w, string name)
     {
         Pump(400);
         var root = (FrameworkElement)w.Content;
@@ -258,6 +350,58 @@ static class Tests
         var enc = new PngBitmapEncoder(); enc.Frames.Add(BitmapFrame.Create(bmp));
         using var fs = File.Create(Path.Combine(work, name + ".png"));
         enc.Save(fs);
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32")] static extern IntPtr GetForegroundWindow();
+    [System.Runtime.InteropServices.DllImport("user32")] static extern bool GetWindowRect(IntPtr h, out Proc.Box b);
+
+    /// <summary>Checks detection against the games Windows has recognised on this PC, and shows one pop-up for a moment. Changes nothing.</summary>
+    static void Spot()
+    {
+        using var all = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"System\GameConfigStore\Children")!;
+        var paths = all.GetSubKeyNames().Select(id => { using var k = all.OpenSubKey(id); return k?.GetValue("MatchedExeFullPath") as string; }).OfType<string>().Distinct().ToList();
+        var here = paths.Where(File.Exists).ToList();
+        var yes = here.Where(p => GameGuess.IsGame(new(p, Spotter.WindowsKnows(p), false, 0))).ToList();
+        Console.WriteLine($"recognised by Windows: {paths.Count}, still installed: {here.Count}, Backstage agrees: {yes.Count}");
+        foreach (var p in here.Except(yes)) Console.WriteLine("  not a game: " + Path.GetFileName(p));
+        var c = Stopwatch.StartNew();
+        foreach (var p in yes.Take(4)) Console.WriteLine($"  named: {Spotter.Describe(p, "").Name}");
+        Console.WriteLine($"  naming took {c.ElapsedMilliseconds / Math.Max(1, Math.Min(4, yes.Count))} ms each");
+        var f = Proc.Front(); var spotter = new Spotter(); GameEntry? seen = null; for (var i = 0; i < 4; i++) { seen = spotter.Spot(); Thread.Sleep(300); }
+        Console.WriteLine($"in front now: {Path.GetFileName(spotter.FrontPath())}, full screen {f.FullScreen}, game: {seen?.Name ?? "no"}");
+        c.Restart(); for (var i = 0; i < 20; i++) spotter.Spot(); Console.WriteLine($"one look costs {c.Elapsed.TotalMilliseconds / 20:0.00} ms");
+
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var app = new App(); app.InitializeComponent();
+        var (store, _, d) = Make("popups", _ => { });
+        var before = GetForegroundWindow(); var area = Proc.FrontWorkArea();
+        var p1 = new Popup(new Suggestion(false, null, AwayMinutes: 10), new Engine(store, d), "Ctrl+Alt+G");
+        p1.Appear(); Pump(900);
+        GetWindowRect(new System.Windows.Interop.WindowInteropHelper(p1).Handle, out var b);
+        var inner = (FrameworkElement)p1.Content;
+        Console.WriteLine($"pop-up {b.R - b.L}x{b.B - b.T} px, gap right {area.R - b.R}, bottom {area.B - b.B}; content {inner.ActualWidth:0}x{inner.ActualHeight:0} in window {p1.ActualWidth:0}x{p1.ActualHeight:0}; took focus: {GetForegroundWindow() != before}");
+        p1.Close();
+    }
+
+    /// <summary>Draws the pop-ups and the settings page.</summary>
+    static void Popups()
+    {
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var app = new App(); app.InitializeComponent();
+        var (store, _, d) = Make("popups", c => { for (var i = 0; i < 6; i++) c.Apps.Add(new AppRule { Exe = $"example{i}.exe", Action = AppAction.Close }); });
+        var engine = new Engine(store, d);
+        var game = new GameEntry { Name = "Harbor Lights", ExePath = Path.Combine(dir, "TestGame.exe") };
+        var long_ = new GameEntry { Name = "The Extremely Long Adventures of the Lighthouse Keeper: Definitive Edition", ExePath = "" };
+        var n = 0;
+        foreach (var s in new[] { new Suggestion(true, game, IsNew: true), new Suggestion(true, long_), new Suggestion(false, game, AwayMinutes: 10), new Suggestion(false, null, AwayMinutes: 10) })
+        {
+            var p = new Popup(s, engine, "Ctrl+Alt+G") { WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
+            p.Show(); Snap(p, "popup" + ++n); p.Close();
+        }
+        var w = new MainWindow(app, store, engine) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowActivated = false, ShowInTaskbar = false };
+        w.Show(); Pump(1500); w.Tabs.SelectedIndex = 3; Pump(500);
+        w.UpdateLayout(); Snap(w, "settings");
+        Environment.Exit(0);
     }
 
     /// <summary>Draws the readme picture with invented games and screens, so nothing from the PC it runs on is in it.</summary>

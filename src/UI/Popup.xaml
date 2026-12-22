@@ -1,0 +1,23 @@
+<Window x:Class="Backstage.UI.Popup"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Backstage" Width="430" SizeToContent="Height" WindowStyle="None" ResizeMode="NoResize"
+        ShowActivated="False" ShowInTaskbar="False" Topmost="True" Focusable="False"
+        Background="{StaticResource Panel}" Foreground="{StaticResource Ink}" FontFamily="{StaticResource Body}" FontSize="14" UseLayoutRounding="True">
+  <Border Padding="20,18,20,16">
+  <Grid>
+    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <Image x:Name="Icon_" Width="44" Height="44" Margin="0,2,16,0" VerticalAlignment="Top" RenderOptions.BitmapScalingMode="HighQuality"/>
+    <StackPanel Grid.Column="1">
+      <TextBlock x:Name="Heading" Style="{StaticResource Section}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive"/>
+      <TextBlock x:Name="Body_" Style="{StaticResource Quiet}" Margin="0,4,0,0"/>
+    </StackPanel>
+    <WrapPanel Grid.Row="1" Grid.ColumnSpan="2" Margin="0,16,0,0">
+      <Button x:Name="Yes" Style="{StaticResource Primary}" Margin="0,0,8,0" Click="Yes_Click"/>
+      <Button x:Name="No" Margin="0,0,8,0" Click="No_Click"/>
+      <Button x:Name="Never" Style="{StaticResource Plain}" Content="Don't ask for this game" Click="Never_Click"/>
+    </WrapPanel>
+  </Grid>
+  </Border>
+</Window>
