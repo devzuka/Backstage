@@ -25,22 +25,28 @@ public partial class Popup : Window
 
     public event Action<Reply>? Answered;
 
-    public Popup(Suggestion s, Engine engine, string hotkey)
+    /// <param name="hotkey">The shortcut, or "" if there isn't one.</param>
+    /// <param name="padButtons">What to hold on the controller, or "" if none is connected.</param>
+    public Popup(Suggestion s, Engine engine, string hotkey, string padButtons = "")
     {
         InitializeComponent();
         var name = s.Game?.Name ?? "";
-        var keys = hotkey == "" ? "" : hotkey.Replace("+", " + ");
+        var ways = new List<string>();
+        if (hotkey != "") ways.Add($"press {hotkey.Replace("+", " + ")}");
+        if (padButtons != "") ways.Add($"hold {padButtons} on your controller");
+        var how = ways.Count == 0 ? "" : $"\nTo turn it {(s.TurnOn ? "on" : "off")}, {string.Join(" or ", ways)}.";
         if (s.TurnOn)
         {
-            Heading.Text = $"{name} is open";
-            Body_.Text = "Turn on game mode?" + WhatHappens(s.Game!, engine) + (s.IsNew ? " Backstage will add this game to your list." : "") + (keys == "" ? "" : $"\nYou can also press {keys} to turn it on.");
+            Heading.Text = s.ByHand ? "Turn on game mode?" : $"{name} is open";
+            Body_.Text = ((s.ByHand ? "" : "Turn on game mode?") + WhatHappens(s.Game, engine) + (s.IsNew ? " Backstage will add this game to your list." : "") + how).Trim();
+            if (s.ByHand) Never.Visibility = Visibility.Collapsed;
             Yes.Content = "Turn on"; No.Content = "Not now";
         }
         else
         {
             var time = Text.Count(s.AwayMinutes, "minute");
-            Heading.Text = s.Game == null ? "Still playing?" : $"Done playing {name}?";
-            Body_.Text = (s.Game == null ? $"Game mode is on, but Backstage hasn't seen a game for {time}." : $"The game is still open, but you haven't been in it for {time}.") + (keys == "" ? "" : $"\nYou can also press {keys} to turn game mode off.");
+            Heading.Text = s.ByHand ? "Turn off game mode?" : s.Game == null ? "Still playing?" : $"Done playing {name}?";
+            Body_.Text = (s.ByHand ? "Your screens and apps will come back." : s.Game == null ? $"Game mode is on, but Backstage hasn't seen a game for {time}." : $"The game is still open, but you haven't been in it for {time}.") + how;
             Yes.Content = "Turn off"; No.Content = "Keep it on";
             Never.Visibility = Visibility.Collapsed;
         }
@@ -52,11 +58,11 @@ public partial class Popup : Window
     }
 
     /// <summary>" LG TV takes over and 6 apps are put away."</summary>
-    static string WhatHappens(GameEntry game, Engine engine)
+    static string WhatHappens(GameEntry? game, Engine engine)
     {
         var parts = new List<string>();
         if (engine.PlayScreenName(game) is { } screen) parts.Add($"{screen} takes over");
-        var apps = game.HandleApps ? engine.RuleCount : 0;
+        var apps = engine.RulesFor(game).Count;
         if (apps > 0) parts.Add(apps == 1 ? "1 app is put away" : $"{apps} apps are put away");
         return parts.Count == 0 ? "" : $" {Text.Join(parts)}.";
     }

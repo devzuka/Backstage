@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Windows;
 using System.Windows.Threading;
 using Backstage.Core;
+using Backstage.Native;
 using Backstage.UI;
 using Forms = System.Windows.Forms;
 
@@ -30,7 +31,7 @@ public partial class App : Application
         DispatcherUnhandledException += (_, x) => { Log.Write(x.Exception); x.Handled = true; };
         TaskScheduler.UnobservedTaskException += (_, x) => { Log.Write(x.Exception); x.SetObserved(); };
 
-        Engine = new Engine(Store, new RealDesktop(a => Dispatcher.Invoke(a)), new Spotter());
+        Engine = new Engine(Store, new RealDesktop(a => Dispatcher.Invoke(a)), new Spotter(), new Tv());
         BuildTray();
         hotkey = new Hotkey(() => Toggle());
         SetHotkey(Store.Config.Settings.Hotkey);
@@ -54,6 +55,8 @@ public partial class App : Application
         if (recovering && await Engine.RecoverAsync())
             tray?.ShowBalloonTip(6000, "Everything is back", "Your last game session was interrupted, so Backstage put your screens and apps back.", Forms.ToolTipIcon.None);
         Engine.Watch();
+        _ = Task.Run(WatchPads);
+        _ = WatchUpdates();
         if (args is ["--play", var id]) OnMessage("play:" + id);
     }
 
@@ -92,13 +95,62 @@ public partial class App : Application
         window.Activate();
     }
 
+    volatile string padButtons = "";
+    volatile bool quitting;
+
+    /// <summary>Holding the two middle buttons answers a question, or brings one up if there isn't one.</summary>
+    async Task WatchPads()
+    {
+        var hold = new PadHold();
+        using var pads = new Pads();
+        while (!quitting)
+        {
+            if (!Store.Config.Settings.UsePad) { pads.Release(); padButtons = ""; await Task.Delay(3000); continue; }
+            try
+            {
+                var held = pads.Look();
+                padButtons = pads.Buttons;
+                var act = hold.Update(held, Engine.Offer != null, DateTime.UtcNow);
+                if (act == PadAction.Yes && Engine.Offer is { } offer) _ = Engine.AnswerAsync(offer, Reply.Yes);
+                else if (act == PadAction.Ask) Engine.AskByHand();
+            }
+            catch (Exception e) { Log.Write(e); await Task.Delay(10_000); }
+            await Task.Delay(pads.Any ? 100 : 3000);
+        }
+    }
+
+    async Task WatchUpdates()
+    {
+        while (!quitting)
+        {
+            if (Engine.Phase == Phase.Idle && Updates.Due(Store.Config.Settings, DateTime.Now)) await CheckForUpdatesAsync();
+            await Task.Delay(TimeSpan.FromMinutes(30));
+        }
+    }
+
+    /// <summary>False if GitHub couldn't be reached.</summary>
+    public async Task<bool> CheckForUpdatesAsync()
+    {
+        if (await Updates.LatestAsync() is not { } latest) return false;
+        var s = Store.Config.Settings;
+        s.LastUpdateCheck = DateTime.Now; s.LatestVersion = latest;
+        if (Updates.IsNewer(latest) && s.ToldVersion != latest)
+        {
+            s.ToldVersion = latest;
+            if (window == null) tray?.ShowBalloonTip(6000, $"Backstage {latest} is available", "Open Backstage to see what's new.", Forms.ToolTipIcon.None);
+        }
+        Store.Save();
+        window?.ViewModel.RaiseAll();
+        return true;
+    }
+
     Popup? popup;
 
     void ShowOffer()
     {
         popup?.Close(); popup = null;
         if (Engine.Offer is not { } offer) return;
-        popup = new Popup(offer, Engine, HotkeyWorks ? Store.Config.Settings.Hotkey : "");
+        popup = new Popup(offer, Engine, HotkeyWorks ? Store.Config.Settings.Hotkey : "", padButtons);
         popup.Answered += r => _ = Engine.AnswerAsync(offer, r);
         popup.Appear();
     }
@@ -156,7 +208,7 @@ public partial class App : Application
     public async Task QuitAsync()
     {
         if (Engine.Phase != Phase.Idle) await Engine.EndAsync();
-        Engine.StopWatching();
+        Engine.StopWatching(); quitting = true;
         tray!.Visible = false; tray.Dispose();
         hotkey?.Dispose();
         Shutdown();

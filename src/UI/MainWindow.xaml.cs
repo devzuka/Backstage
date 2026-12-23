@@ -167,6 +167,10 @@ public partial class MainWindow : Window
         apps.Children.Add(check);
         apps.Children.Add(new TextBlock { Text = "Put background apps away for this game", Style = (Style)FindResource("Label"), VerticalAlignment = VerticalAlignment.Center });
         SheetBody.Children.Add(apps);
+        var choose = new Button { Content = "Choose apps for this game", Margin = new Thickness(0, 0, 0, 18), HorizontalAlignment = HorizontalAlignment.Left, IsEnabled = g.HandleApps };
+        choose.Click += (_, _) => ShowGameApps(g);
+        check.Click += (_, _) => choose.IsEnabled = g.HandleApps;
+        SheetBody.Children.Add(choose);
 
         var row = new WrapPanel();
         void Act(string text, Action act) { var b = new Button { Content = text, Margin = new Thickness(0, 0, 10, 6) }; b.Click += (_, _) => act(); row.Children.Add(b); }
@@ -177,6 +181,126 @@ public partial class MainWindow : Window
             Say($"{g.Entry.Name} removed.", () => vm.AddGames([g.Entry]));
         });
         SheetBody.Children.Add(row);
+    }
+
+    /// <summary>Every app, with what happens to it for this one game. "As usual" follows the Apps page.</summary>
+    internal void ShowGameApps(GameVM g)
+    {
+        OpenSheet($"Apps for {g.Name}", "Change an app here and only this game is affected. The rest follow the Apps page.");
+        string[] names = ["Leave on", "Close", "Freeze", "Slow down"];
+        AppRule? Own(AppVM a) => g.Entry.Apps.FirstOrDefault(r => r.Exe.Equals(a.Exe, StringComparison.OrdinalIgnoreCase));
+        // Apps chosen for this game may not be running now, so they're added from the saved list.
+        var known = vm.AllApps.Concat(g.Entry.Apps.Where(r => vm.AllApps.All(a => !a.Exe.Equals(r.Exe, StringComparison.OrdinalIgnoreCase))).Select(r => new AppVM(r.Exe, r.Path, vm) { Name = r.Name }));
+        foreach (var a in known.OrderByDescending(a => Own(a) != null).ThenByDescending(a => a.Handled).ThenByDescending(a => a.Memory).ToList())
+        {
+            var row = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+            var pick = new ComboBox { Width = 190, ItemsSource = names.Prepend($"As usual ({names[a.ActionIndex].ToLowerInvariant()})").ToList(), SelectedIndex = Own(a) is { } o ? (int)o.Action + 1 : 0, VerticalAlignment = VerticalAlignment.Center };
+            System.Windows.Automation.AutomationProperties.SetName(pick, $"{a.Name} during {g.Name}");
+            DockPanel.SetDock(pick, Dock.Right); row.Children.Add(pick);
+            if (a.Icon == null) a.LoadIcon();
+            row.Children.Add(new Image { Source = a.Icon, Width = 26, Height = 26, Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center });
+            var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+            text.Children.Add(new TextBlock { Text = a.Name, Style = (Style)FindResource("Label") });
+            var warn = new TextBlock { Text = "Freezing this can make your keyboard or mouse lag.", Style = (Style)FindResource("Quiet"), Foreground = (System.Windows.Media.Brush)FindResource("Warn") };
+            void Warn() => warn.Visibility = pick.SelectedIndex == (int)AppAction.Freeze + 1 && a.Known?.NoFreeze == true ? Visibility.Visible : Visibility.Collapsed;
+            Warn(); text.Children.Add(warn); row.Children.Add(text);
+            pick.SelectionChanged += (_, _) => { vm.SetGameApp(g.Entry, a, pick.SelectedIndex <= 0 ? null : (AppAction)(pick.SelectedIndex - 1)); Warn(); };
+            SheetBody.Children.Add(row);
+        }
+    }
+
+    // ---- The TV ----
+
+    TextBlock Line(string text, string style = "Quiet", double below = 14) => new() { Text = text, Style = (Style)FindResource(style), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, below) };
+
+    async void Tv_Click(object sender, RoutedEventArgs e) { if (vm.S.TvMac == "") await FindTv(); else ShowTv(); }
+
+    internal void ShowTv()
+    {
+        OpenSheet(vm.S.TvName, "This TV turns on when a game that uses its screen starts.");
+        SheetBody.Children.Add(Line("If it doesn't turn on", "Label", 4));
+        SheetBody.Children.Add(Line("TVs only listen for this if you allow it. On an LG TV, open Settings, find TV On With Mobile and switch on Turn on via Wi-Fi. You need this even if the TV uses a cable. Other brands have a similar setting, often called Wake on LAN."));
+        var row = new WrapPanel();
+        void Act(string text, Action act) { var b = new Button { Content = text, Margin = new Thickness(0, 0, 10, 6) }; b.Click += (_, _) => act(); row.Children.Add(b); }
+        Act("Test", async () =>
+        {
+            var (mac, address) = (vm.S.TvMac, vm.S.TvAddress);
+            await Task.Run(() => new Tv().Wake(mac, address));
+            Say("Sent. If your TV was off, it should turn on in a few seconds.");
+        });
+        Act("Choose another TV", async () => await FindTv());
+        Act("Stop turning it on", () => { UseTv("", "", ""); Sheet.Visibility = Visibility.Collapsed; Say("Backstage won't turn your TV on any more."); });
+        SheetBody.Children.Add(row);
+    }
+
+    void UseTv(string name, string address, string mac)
+    {
+        vm.S.TvName = name; vm.S.TvAddress = address; vm.S.TvMac = mac; vm.S.TvScreenId = mac == "" ? "" : vm.S.ScreenId;
+        vm.Save(); vm.RaiseAll();
+    }
+
+    async Task FindTv()
+    {
+        if (vm.S.ScreenId == "") { Say("Choose the screen you play on first."); return; }
+        OpenSheet("Find your TV", "Turn your TV on and make sure it's on the same network as this PC.");
+        var turn = sheetTurn;
+        var looking = Line("Looking for TVs"); SheetBody.Children.Add(looking);
+        var found = await Tv.FindAsync();
+        if (turn != sheetTurn || Sheet.Visibility != Visibility.Visible) return; // closed or moved on while it was looking
+        ShowTvs(found);
+    }
+
+    internal void ShowTvs(List<TvDevice> found)
+    {
+        SheetBody.Children.Clear();
+        SheetBody.Children.Add(Line(found.Count == 0 ? "No TVs answered. Check that the TV is on and connected to your network, then try again." : $"Which one is {vm.S.ScreenName}? Speakers and streaming boxes can show up here too."));
+        foreach (var t in found)
+        {
+            var text = new StackPanel();
+            text.Children.Add(new TextBlock { Text = t.Name, Style = (Style)FindResource("Label") });
+            text.Children.Add(new TextBlock { Text = t.Address, Style = (Style)FindResource("Quiet") });
+            var b = new Button { Content = text, HorizontalContentAlignment = HorizontalAlignment.Left, Padding = new Thickness(14, 9, 14, 9), Margin = new Thickness(3, 0, 3, 7) };
+            b.Click += (_, _) => { UseTv(t.Name, t.Address, t.Mac); ShowTv(); };
+            SheetBody.Children.Add(b);
+        }
+        SheetBody.Children.Add(new TextBlock { Text = "Or type its MAC address", Style = (Style)FindResource("Label"), Margin = new Thickness(2, 12, 0, 2) });
+        SheetBody.Children.Add(Line("It's in the TV's network settings.", below: 8));
+        var line = new DockPanel();
+        var use = new Button { Content = "Use this address", Margin = new Thickness(10, 0, 0, 0) }; DockPanel.SetDock(use, Dock.Right);
+        var box = new TextBox { Tag = "AA:BB:CC:DD:EE:FF", Background = (System.Windows.Media.Brush)FindResource("Base") };
+        System.Windows.Automation.AutomationProperties.SetName(box, "MAC address");
+        use.Click += (_, _) =>
+        {
+            if (Tv.TidyMac(box.Text) is not { } mac) { Say("That isn't a MAC address. It should look like AA:BB:CC:DD:EE:FF."); return; }
+            UseTv(vm.S.ScreenName, "", mac); ShowTv();
+        };
+        line.Children.Add(use); line.Children.Add(box); SheetBody.Children.Add(line);
+        if (found.Count == 0) { var again = new Button { Content = "Try again", Margin = new Thickness(0, 16, 0, 0), HorizontalAlignment = HorizontalAlignment.Left }; again.Click += async (_, _) => await FindTv(); SheetBody.Children.Add(again); }
+    }
+
+    // ---- New versions ----
+
+    async void BannerYes_Click(object sender, RoutedEventArgs e)
+    {
+        if (vm.S.CheckUpdates == true) { Proc.Start(Updates.Page, "", false); return; }
+        await SetUpdates(true);
+    }
+
+    async void BannerNo_Click(object sender, RoutedEventArgs e)
+    {
+        if (vm.S.CheckUpdates == true) { vm.S.SkippedVersion = vm.S.LatestVersion; vm.Save(); vm.RaiseAll(); }
+        else { await SetUpdates(false); Say("Backstage won't check. You can change this in Settings."); }
+    }
+
+    async void Updates_Click(object sender, RoutedEventArgs e) => await SetUpdates(((CheckBox)sender).IsChecked == true);
+
+    async Task SetUpdates(bool on)
+    {
+        vm.S.CheckUpdates = on; vm.S.SkippedVersion = ""; vm.Save(); vm.RaiseAll();
+        if (!on) return;
+        if (!await app.CheckForUpdatesAsync()) Say("Couldn't reach GitHub. Backstage will try again later.");
+        else if (!Updates.IsNewer(vm.S.LatestVersion)) Say("You have the newest version.");
+        else Say($"Backstage {vm.S.LatestVersion} is available. See Home.");
     }
 
     static void MakeShortcut(GameEntry g)
@@ -257,8 +381,11 @@ public partial class MainWindow : Window
 
     // ---- Sheet and messages ----
 
+    int sheetTurn;
+
     void OpenSheet(string title, string text)
     {
+        sheetTurn++;
         SheetTitle.Text = title; SheetText.Text = text; SheetBody.Children.Clear();
         Sheet.Visibility = Visibility.Visible;
         Dispatcher.BeginInvoke(() => SheetClose.Focus(), DispatcherPriority.Input);

@@ -21,6 +21,8 @@ public sealed class GameEntry
     /// <summary>"" follows Settings, "leave" keeps the desktop as it is, otherwise a screen id.</summary>
     public string Screen { get; set; } = "";
     public bool HandleApps { get; set; } = true;
+    /// <summary>Apps that are treated differently for this game. Everything else follows the Apps page.</summary>
+    public List<AppRule> Apps { get; set; } = new();
 
     [JsonIgnore] public string ExeName => Path.GetFileName(ExePath);
 }
@@ -59,6 +61,22 @@ public sealed class Settings
     public bool NoticeNew { get; set; } = true;
     /// <summary>Ask whether to turn game mode off when nobody seems to be playing.</summary>
     public bool AskWhenDone { get; set; } = true;
+    /// <summary>Holding the two middle buttons on a controller answers questions and turns game mode on or off.</summary>
+    public bool UsePad { get; set; } = true;
+
+    /// <summary>The TV to turn on over the network, and the screen it is. Empty when not set up.</summary>
+    public string TvMac { get; set; } = "";
+    public string TvAddress { get; set; } = "";
+    public string TvName { get; set; } = "";
+    public string TvScreenId { get; set; } = "";
+
+    /// <summary>Null until the user has been asked.</summary>
+    public bool? CheckUpdates { get; set; }
+    public DateTime LastUpdateCheck { get; set; }
+    public string LatestVersion { get; set; } = "";
+    /// <summary>The newest version the user has already been told about, and the one they said "later" to.</summary>
+    public string ToldVersion { get; set; } = "";
+    public string SkippedVersion { get; set; } = "";
 }
 
 public sealed class Config

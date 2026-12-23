@@ -14,8 +14,9 @@ public interface ISpotter
 }
 
 /// <summary>A question for the user: turn game mode on for this game, or turn it off because they seem done.</summary>
+/// <param name="ByHand">Brought up with a controller, so it stays until it is answered or times out.</param>
 /// <param name="CorrectExe">Set when a listed game turned out to run from a different file than the one saved.</param>
-public sealed record Suggestion(bool TurnOn, GameEntry? Game, bool IsNew = false, string? CorrectExe = null, int AwayMinutes = 0)
+public sealed record Suggestion(bool TurnOn, GameEntry? Game, bool IsNew = false, string? CorrectExe = null, int AwayMinutes = 0, bool ByHand = false)
 {
     public string Exe => CorrectExe ?? Game?.ExePath ?? "";
 }

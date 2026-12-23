@@ -24,7 +24,7 @@ public sealed class GameVM(GameEntry entry, MainVM main) : Observable
     public ImageSource? Icon { get; private set; }
     public string Initial => entry.Name == "" ? "?" : entry.Name[..1].ToUpperInvariant();
     public double Minutes { get; set; }
-    public string Detail => (entry.Source is "" or "Folder" ? entry.ExeName : entry.Source) + (Minutes >= 1 ? $", played {Text.Duration(Minutes)}" : "");
+    public string Detail => (entry.Source is "" or "Folder" ? entry.ExeName : entry.Source) + (Minutes >= 1 ? $", played {Text.Duration(Minutes)}" : "") + (entry.HandleApps && entry.Apps.Count > 0 ? $", {Text.Count(entry.Apps.Count, "app")} set for this game" : "");
     public string PlayName => $"Play {entry.Name}";
     public bool Enabled { get => entry.Enabled; set { entry.Enabled = value; main.Save(); Raise(); } }
     public bool HandleApps { get => entry.HandleApps; set { entry.HandleApps = value; main.Save(); Raise(); } }
@@ -192,6 +192,36 @@ public sealed class MainVM : Observable
         set { if (value != null) { S.Paused = value.Id == "off"; S.AskFirst = value.Id == "ask"; Save(); Raise(); } }
     }
     public bool NoticeNew { get => S.NoticeNew; set { S.NoticeNew = value; Save(); Raise(); } }
+    public bool UsePad { get => S.UsePad; set { S.UsePad = value; Save(); Raise(); } }
+
+    public string TvText => S.TvMac == "" ? "Set up" : S.TvName;
+    public string TvNote => S.TvMac == "" ? "Wakes your TV over your home network when a game starts."
+        : S.TvScreenId == S.ScreenId ? "Turns on when a game starts." : "Set up for a different screen from the one you play on now.";
+
+    /// <summary>One thing at a time at the top of Home: a new version, or the question about checking for them.</summary>
+    bool NewVersion => S.CheckUpdates == true && Updates.IsNewer(S.LatestVersion) && S.LatestVersion != S.SkippedVersion;
+    public bool HasBanner => NewVersion || (S.CheckUpdates == null && HasGames);
+    public string BannerTitle => NewVersion ? $"Backstage {S.LatestVersion} is available" : "Check for new versions?";
+    public string BannerText => NewVersion ? $"You have {Updates.Mine}." : "Backstage can ask GitHub once a day and tell you when there's a new version. It won't download anything by itself.";
+    public string BannerYes => NewVersion ? "See what's new" : "Check daily";
+    public string BannerNo => NewVersion ? "Skip this version" : "No thanks";
+    public string UpdateNote => $"Asks GitHub once a day. You have {Updates.Mine}.";
+    public bool CheckUpdates => S.CheckUpdates == true;
+
+    public List<AppVM> AllApps => allApps;
+
+    /// <summary>Gives an app its own treatment for one game. Null goes back to whatever the Apps page says.</summary>
+    public void SetGameApp(GameEntry game, AppVM app, AppAction? action)
+    {
+        lock (Store.Config)
+        {
+            game.Apps.RemoveAll(a => a.Exe.Equals(app.Exe, StringComparison.OrdinalIgnoreCase));
+            if (action is { } a) game.Apps.Add(new AppRule { Exe = app.Exe, Name = app.Name, Path = app.Path, Action = a });
+        }
+        Save();
+        foreach (var g in Games) if (g.Entry == game) g.RaiseAll();
+    }
+
     public bool AskWhenDone { get => S.AskWhenDone; set { S.AskWhenDone = value; Save(); Raise(); } }
     public bool Notify { get => S.Notify; set { S.Notify = value; Save(); Raise(); } }
     public bool WithWindows { get => Startup_.Enabled; set { Startup_.Enabled = value; Raise(); } }

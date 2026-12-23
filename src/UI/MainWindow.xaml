@@ -132,6 +132,15 @@
 
       <TabItem Header="Home">
         <DockPanel Margin="28,18,14,0">
+          <Border DockPanel.Dock="Top" Background="{StaticResource Raised}" CornerRadius="8" Padding="18,12" Margin="0,0,14,16" Visibility="{Binding HasBanner, Converter={StaticResource Vis}}">
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="20,0,0,0">
+                <Button Content="{Binding BannerYes}" Background="{StaticResource Base}" Click="BannerYes_Click"/>
+                <Button Content="{Binding BannerNo}" Style="{StaticResource Plain}" Margin="6,0,-6,0" Click="BannerNo_Click"/>
+              </StackPanel>
+              <StackPanel VerticalAlignment="Center"><TextBlock Text="{Binding BannerTitle}" Style="{StaticResource Label}"/><TextBlock Text="{Binding BannerText}" Style="{StaticResource Quiet}"/></StackPanel>
+            </DockPanel>
+          </Border>
           <Grid DockPanel.Dock="Top" Margin="0,0,14,0">
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="1.15*"/></Grid.ColumnDefinitions>
             <StackPanel VerticalAlignment="Center" Margin="0,0,32,0">
@@ -244,6 +253,7 @@
             <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Play on" Tag="The screen your games use."><ComboBox Width="250" ItemsSource="{Binding ScreenChoices}" SelectedItem="{Binding Screen}"/></ContentControl>
             <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Other screens" Tag="Turning them off gives the graphics card less to draw."><ComboBox Width="250" ItemsSource="{Binding ModeChoices}" SelectedItem="{Binding Mode}"/></ContentControl>
             <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Sound" Tag="Where games play sound. Voice chat keeps its own device."><ComboBox Width="250" ItemsSource="{Binding SoundChoices}" SelectedItem="{Binding Sound}"/></ContentControl>
+            <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Turn my TV on" Tag="{Binding TvNote}"><Button Content="{Binding TvText}" Click="Tv_Click" MinWidth="160" MaxWidth="250"/></ContentControl>
             <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Turn on HDR" Tag="{Binding HdrNote}"><CheckBox IsChecked="{Binding TurnOnHdr}"/></ContentControl>
             <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Use the fastest refresh rate" Tag="{Binding RefreshNote}"><CheckBox IsChecked="{Binding BestRefresh}"/></ContentControl>
 
@@ -258,6 +268,8 @@
             <TextBlock Text="Backstage" Style="{StaticResource Section}" Margin="0,18,0,10"/>
             <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Start with Windows" Tag="Opens in the tray, ready for your next game."><CheckBox IsChecked="{Binding WithWindows}"/></ContentControl>
             <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Keyboard shortcut" Tag="Turns game mode on or off from anywhere. Press it if your screens don't come back."><Button x:Name="HotkeyButton" Content="{Binding HotkeyText}" Click="Hotkey_Click" MinWidth="160"/></ContentControl>
+            <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Use my controller" Tag="Hold View and Menu for 3 seconds and Backstage asks whether to turn game mode on or off. When a pop-up is open, hold them for 1 second to say yes. On PlayStation controllers, use Create (or Share) and Options."><CheckBox IsChecked="{Binding UsePad}"/></ContentControl>
+            <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Tell me about new versions" Tag="{Binding UpdateNote}"><CheckBox IsChecked="{Binding CheckUpdates, Mode=OneWay}" Click="Updates_Click"/></ContentControl>
             <ContentControl Style="{StaticResource Row}" AutomationProperties.Name="Tell me when everything is back" Tag="A short summary after you quit a game."><CheckBox IsChecked="{Binding Notify}"/></ContentControl>
           </StackPanel>
         </ScrollViewer>

@@ -41,6 +41,15 @@ sealed class FakeSpotter : ISpotter
     public string? FrontPath() => Front;
 }
 
+/// <summary>A TV that is reachable after a number of wake messages, and only then shows up as a screen.</summary>
+sealed class FakeTv(FakeDesktop d, int wakesNeeded) : ITv
+{
+    public int Wakes; public string Mac = "";
+    public bool Mute;
+    public void Wake(string mac, string address) { Mac = mac; if (++Wakes >= wakesNeeded && !Mute) d.TvOn = true; }
+    public bool Answers(string mac, string address) => !Mute && d.TvOn;
+}
+
 static class Tests
 {
     static int failed, passed;
@@ -48,7 +57,7 @@ static class Tests
 
     static void Check(bool ok, string what) { if (ok) passed++; else failed++; Console.WriteLine($"  {(ok ? "ok  " : "FAIL")} {what}"); }
     static Process Run(string exe, string args) => Process.Start(new ProcessStartInfo(Path.Combine(dir, exe), args) { UseShellExecute = true })!;
-    static List<Process> Find(string exe) => Process.GetProcessesByName(Path.GetFileNameWithoutExtension(exe)).ToList();
+    static List<Process> Find(string exe) => Process.GetProcessesByName(Path.GetFileNameWithoutExtension(exe)).Where(p => Proc.PathOf(p.Id)?.Equals(Path.Combine(dir, exe), StringComparison.OrdinalIgnoreCase) == true).ToList();
     static int Count(string exe) => Find(exe).Count;
     static async Task<bool> Until(Func<bool> f, int ms = 15000)
     {
@@ -86,9 +95,12 @@ static class Tests
         if (args[0] == "spot") { Spot(); return 0; }
         if (args[0] == "popups") { Popups(); return 0; }
         if (args[0] == "look") { Look(); return 0; }
-        foreach (var n in new[] { "TestGame", "BgPolite", "BgTray", "BgUnsaved", "BgForced", "BgStubborn", "BgFrozen", "BgSlow" })
+        if (args[0] == "real") { Real(); return 0; }
+        foreach (var n in new[] { "TestGame", "BgPolite", "BgTray", "BgUnsaved", "BgForced", "BgStubborn", "BgFrozen", "BgSlow", "NotGame" })
             File.Copy(Path.Combine(dir, "Dummy.exe"), Path.Combine(dir, n + ".exe"), true);
-        try { RunAll().GetAwaiter().GetResult(); }
+        if (Path.GetFullPath(dir).TrimEnd('\\').Equals(AppContext.BaseDirectory.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) { Console.WriteLine("Put the pretend apps in a folder of their own. Next to this program, they count as part of it."); return 1; }
+        try { (args[0] switch { "asking" => Asking(), "extras" => Extras(), _ => Apps() }).GetAwaiter().GetResult(); }
+        catch (Exception e) { failed++; Console.WriteLine("  FAIL stopped early: " + e); }
         finally
         {
             // Only programs from the test folder, which this run started.
@@ -99,7 +111,8 @@ static class Tests
         return failed;
     }
 
-    static async Task RunAll()
+    // Three groups that don't depend on each other. Only the first one uses the pretend apps, so they can run side by side from separate folders.
+    static async Task Apps()
     {
         Console.WriteLine("A full session, from game start to quit");
         var (store, engine, d) = Make("full", c =>
@@ -160,33 +173,6 @@ static class Tests
         game.Kill(); await Until(() => engine.Phase == Phase.Idle, 40000);
         engine.StopWatching();
 
-        Console.WriteLine("Playing from Backstage");
-        var (store2, e2, d2) = Make("launch", c => c.Games.Add(Game()));
-        e2.Watch();
-        await e2.StartAsync(store2.Config.Games[0], launch: true);
-        Check(d2.Calls[0] == "switch tv True" && await Until(() => Count("TestGame.exe") == 1), "screen switches first, then the game opens");
-        await Task.Delay(1500); Check(e2.Phase == Phase.Playing, "stays on while playing");
-        foreach (var p in Find("TestGame.exe")) p.Kill();
-        Check(await Until(() => e2.Phase == Phase.Idle), "ends with the game");
-        store2.Config.Games[0].Launch = Path.Combine(dir, "BgTray.exe");
-        await e2.StartAsync(store2.Config.Games[0], launch: true);
-        Check(await Until(() => e2.Phase == Phase.Idle, 9000), "a game that never starts doesn't leave the monitors off");
-        e2.StopWatching();
-
-        Console.WriteLine("Things going wrong");
-        var (_, e3, d3) = Make("tvoff", _ => { }); d3.TvOn = false;
-        await e3.StartAsync(null, false);
-        Check(d3.Calls.Count == 0 && e3.Session!.Notes.Any(n => n.Contains("Living room TV")), "TV not connected: screens left alone, user told");
-        await e3.EndAsync();
-        var (_, e4, d4) = Make("switchfail", _ => { }); d4.FailSwitch = true;
-        await e4.StartAsync(null, false);
-        Check(e4.Phase == Phase.Playing && e4.Session!.Notes.Any(n => n.Contains("No signal")), "failed screen switch doesn't stop the rest");
-        await e4.EndAsync();
-        var (_, e5, d5) = Make("tvlost", _ => { }); e5.Watch();
-        await e5.StartAsync(null, false); d5.TvOn = false;
-        Check(await Until(() => d5.Calls.Contains("restore saved"), 12000), "TV turned off mid-game: monitors come back");
-        await e5.EndAsync(); e5.StopWatching();
-
         Console.WriteLine("Backstage crashing mid-game");
         var (s6, e6, _) = Make("crash", c => c.Apps.AddRange([Rule("BgPolite.exe", AppAction.Close), Rule("BgFrozen.exe", AppAction.Freeze)]));
         await e6.StartAsync(null, false);
@@ -220,6 +206,61 @@ static class Tests
         vm.SelectAll(vm.Handled); vm.ApplyToSelection(AppAction.Leave);
         Check(s8.Config.Apps.Count == 0, "select all, then leave on, clears the list");
 
+        Console.WriteLine("Different apps per game");
+        var special = Game(); special.Apps.AddRange([Rule("bgpolite.exe", AppAction.Leave), Rule("BgSlow.exe", AppAction.Freeze)]);
+        var (s17, e17, _) = Make("pergame", c => { c.Games.Add(special); c.Apps.AddRange([Rule("BgPolite.exe", AppAction.Close), Rule("BgTray.exe", AppAction.Close, true)]); });
+        string Plan(GameEntry? g) => string.Join(" ", e17.RulesFor(g).OrderBy(r => r.Exe).Select(r => $"{r.Exe}={r.Action}"));
+        Check(Plan(null) == "BgPolite.exe=Close BgTray.exe=Close" && Plan(new GameEntry()) == Plan(null), "other games follow the Apps page");
+        Check(Plan(special) == "BgSlow.exe=Freeze BgTray.exe=Close" && e17.RulesFor(special).First(r => r.Exe == "BgTray.exe").Force, "this game gets its own differences");
+        Check(s17.Config.Apps.Count == 2 && s17.Config.Apps.All(a => a.Action == AppAction.Close), "the Apps page itself isn't changed");
+        await e17.StartAsync(special, false);
+        Check(Count("BgPolite.exe") == 1 && Paused(slow) && Count("BgTray.exe") == 0, "in a real session: one app stays, one is frozen, one closes");
+        await e17.EndAsync(); await Until(() => Count("BgTray.exe") == 1);
+        Check(!Paused(slow) && Count("BgTray.exe") == 1, "and all of them come back");
+        special.HandleApps = false; Check(e17.RulesFor(special).Count == 0, "\"put apps away\" off still means none"); special.HandleApps = true;
+        var vm17 = new MainVM(s17, e17); await vm17.RefreshApps(); var tray = vm17.AllApps.First(a => a.Exe == "BgTray.exe");
+        vm17.SetGameApp(special, tray, AppAction.SlowDown); vm17.SetGameApp(special, tray, AppAction.Leave);
+        Check(new Store(s17.Folder).Config.Games[0].Apps.Count(a => a.Exe == "BgTray.exe" && a.Action == AppAction.Leave) == 1, "choices are saved once each");
+        vm17.SetGameApp(special, tray, null); Check(special.Apps.All(a => a.Exe != "BgTray.exe"), "\"as usual\" removes the difference");
+
+        Console.WriteLine("Safety");
+        Check(AppControl.Scan().All(a => !a.Path.StartsWith(@"C:\Windows\", StringComparison.OrdinalIgnoreCase)), "Windows' own programs are never listed");
+        Check(Catalog.IsProtected(@"C:\Program Files\Riot Vanguard\vgtray.exe") && Catalog.IsProtected(@"C:\ProgramData\Microsoft\Windows Defender\Platform\1\MsMpEng.exe"), "anti-cheat and antivirus are protected");
+        var app = AppControl.Scan().First(a => a.Exe == "BgPolite.exe");
+        Check(AppControl.Close(app, true, AppControl.Lineage(app.Pids)) == CloseOutcome.KeptOpen && Count("BgPolite.exe") == 1, "an app that started the game is never closed");
+        File.WriteAllText(Path.Combine(work, "full", "settings.json"), "{ broken");
+        Check(new Store(Path.Combine(work, "full")).Config.Games.Count == 0 && File.Exists(Path.Combine(work, "full", "settings.json.unreadable")), "damaged settings don't stop it opening, and a copy is kept");
+    }
+
+    static async Task Asking()
+    {
+        Console.WriteLine("Playing from Backstage");
+        var (store2, e2, d2) = Make("launch", c => c.Games.Add(Game()));
+        e2.Watch();
+        await e2.StartAsync(store2.Config.Games[0], launch: true);
+        Check(d2.Calls[0] == "switch tv True" && await Until(() => Count("TestGame.exe") == 1), "screen switches first, then the game opens");
+        await Task.Delay(1500); Check(e2.Phase == Phase.Playing, "stays on while playing");
+        foreach (var p in Find("TestGame.exe")) p.Kill();
+        Check(await Until(() => e2.Phase == Phase.Idle), "ends with the game");
+        store2.Config.Games[0].Launch = Path.Combine(dir, "NotGame.exe");
+        await e2.StartAsync(store2.Config.Games[0], launch: true);
+        Check(await Until(() => e2.Phase == Phase.Idle, 9000), "a game that never starts doesn't leave the monitors off");
+        e2.StopWatching();
+
+        Console.WriteLine("Things going wrong");
+        var (_, e3, d3) = Make("tvoff", _ => { }); d3.TvOn = false;
+        await e3.StartAsync(null, false);
+        Check(d3.Calls.Count == 0 && e3.Session!.Notes.Any(n => n.Contains("Living room TV")), "TV not connected: screens left alone, user told");
+        await e3.EndAsync();
+        var (_, e4, d4) = Make("switchfail", _ => { }); d4.FailSwitch = true;
+        await e4.StartAsync(null, false);
+        Check(e4.Phase == Phase.Playing && e4.Session!.Notes.Any(n => n.Contains("No signal")), "failed screen switch doesn't stop the rest");
+        await e4.EndAsync();
+        var (_, e5, d5) = Make("tvlost", _ => { }); e5.Watch();
+        await e5.StartAsync(null, false); d5.TvOn = false;
+        Check(await Until(() => d5.Calls.Contains("restore saved"), 12000), "TV turned off mid-game: monitors come back");
+        await e5.EndAsync(); e5.StopWatching();
+
         Console.WriteLine("Telling games from other programs");
         bool Judge(string path, bool win = false, bool full = false, double gpu = 0) => GameGuess.IsGame(new(path, win, full, gpu));
         Check(Judge(@"D:\Odd\Place\thing.exe", win: true), "a game Windows has recognised");
@@ -235,12 +276,6 @@ static class Tests
         using (var meter = new GpuMeter()) { await Task.Delay(300); var busy = Process.GetProcessesByName("dwm").Concat(Process.GetProcessesByName("explorer")).Sum(p => meter.Percent(p.Id)); Check(busy is >= 0 and < 1000, $"graphics card use can be read ({busy:0.0}%)"); }
 
         Console.WriteLine("Asking first");
-        (Store, Engine, FakeSpotter) MakeAsk(string name, Action<Config> set)
-        {
-            var (st, _, d) = Make(name, set); var sp = new FakeSpotter();
-            return (st, new Engine(st, d, sp) { Poll = TimeSpan.FromMilliseconds(120), ReopenGapMs = 20, DoneAfter = TimeSpan.FromSeconds(1.5) }, sp);
-        }
-        async Task CloseGame() { foreach (var p in Find("TestGame.exe")) p.Kill(); await Until(() => Count("TestGame.exe") == 0); }
         var exe = Path.Combine(dir, "TestGame.exe");
         await CloseGame();
 
@@ -301,15 +336,79 @@ static class Tests
         await e15.StartAsync(null, false); Run("TestGame.exe", "polite"); sp15.Game = Game(); sp15.Front = exe;
         Check(await Until(() => e15.Session?.GameName == "Test Game"), "turned on by hand, then a game opens: follows it");
         sp15.Game = null; await CloseGame(); Check(await Until(() => e15.Phase == Phase.Idle), "and ends when it closes"); e15.StopWatching();
-
-        Console.WriteLine("Safety");
-        Check(AppControl.Scan().All(a => !a.Path.StartsWith(@"C:\Windows\", StringComparison.OrdinalIgnoreCase)), "Windows' own programs are never listed");
-        Check(Catalog.IsProtected(@"C:\Program Files\Riot Vanguard\vgtray.exe") && Catalog.IsProtected(@"C:\ProgramData\Microsoft\Windows Defender\Platform\1\MsMpEng.exe"), "anti-cheat and antivirus are protected");
-        var app = AppControl.Scan().First(a => a.Exe == "BgPolite.exe");
-        Check(AppControl.Close(app, true, AppControl.Lineage(app.Pids)) == CloseOutcome.KeptOpen && Count("BgPolite.exe") == 1, "an app that started the game is never closed");
-        File.WriteAllText(Path.Combine(work, "full", "settings.json"), "{ broken");
-        Check(new Store(Path.Combine(work, "full")).Config.Games.Count == 0 && File.Exists(Path.Combine(work, "full", "settings.json.unreadable")), "damaged settings don't stop it opening, and a copy is kept");
     }
+
+    static async Task Extras()
+    {
+        var exe = Path.Combine(dir, "TestGame.exe");
+        Console.WriteLine("Controllers");
+        var t0 = new DateTime(2026, 1, 1); DateTime At(double sec) => t0.AddSeconds(sec);
+        var hold = new PadHold(); PadAction H(double sec, bool held, bool asking) => hold.Update(held, asking, At(sec));
+        H(0, true, false); Check(H(2.9, true, false) == PadAction.None && H(3, true, false) == PadAction.Ask, "a 3-second hold brings up the question");
+        Check(H(4.5, true, true) == PadAction.None && H(9, true, true) == PadAction.None, "holding on doesn't also answer it");
+        H(9.1, false, true); H(9.2, true, true); Check(H(10.1, true, true) == PadAction.None && H(10.2, true, true) == PadAction.Yes, "letting go and holding for 1 second says yes");
+        hold = new(); H(0, true, false); H(2, true, true); Check(H(2.9, true, true) == PadAction.None && H(3, true, true) == PadAction.Yes, "a question that appears during a hold needs its own full second");
+        hold = new(); H(0, true, true); H(0.5, false, true); H(0.6, true, true); Check(H(1.5, true, true) == PadAction.None, "short presses don't add up");
+        byte[] Report(int length, byte id, int at, byte value) { var r = new byte[length]; r[0] = id; r[at] = value; return r; }
+        Check(Pads.BothHeld(0x0CE6, Report(64, 1, 9, 0x30)) == true && Pads.BothHeld(0x0CE6, Report(64, 1, 9, 0x10)) == false && Pads.BothHeld(0x0CE6, Report(78, 0x31, 10, 0x30)) == true
+            && Pads.BothHeld(0x0CE6, Report(78, 1, 6, 0x30)) == true && Pads.BothHeld(0x0CE6, Report(78, 0x31, 9, 0x30)) == false, "DualSense buttons, by cable and Bluetooth");
+        Check(Pads.BothHeld(0x09CC, Report(64, 1, 6, 0x30)) == true && Pads.BothHeld(0x09CC, Report(547, 0x11, 8, 0x30)) == true && Pads.BothHeld(0x09CC, Report(64, 1, 9, 0x30)) == false, "DualShock 4 buttons, by cable and Bluetooth");
+        Check(Pads.BothHeld(0x0CE6, Report(64, 5, 9, 0x30)) == null && Pads.BothHeld(0x0CE6, new byte[3]) == null, "other reports are ignored");
+        var (_, e16, sp16) = MakeAsk("pad", c => { c.Games.Add(Game()); c.Settings.Paused = true; }); e16.Watch();
+        e16.AskByHand(); await Task.Delay(500);
+        Check(e16.Offer is { ByHand: true, TurnOn: true, Game: null } && e16.Phase == Phase.Idle, "asked by controller: stays up, and changes nothing yet");
+        await e16.AnswerAsync(e16.Offer!, Reply.NoAnswer); Check(e16.Phase == Phase.Idle && e16.Offer == null, "no answer means no");
+        Run("TestGame.exe", "polite"); await Until(() => Count("TestGame.exe") == 1); sp16.Front = exe;
+        e16.AskByHand(); await e16.AnswerAsync(e16.Offer!, Reply.Yes);
+        Check(e16.Phase == Phase.Playing && e16.Session!.GameName == "Test Game", "yes turns it on for the game that's open");
+        e16.AskByHand(); await Task.Delay(500); Check(e16.Offer is { ByHand: true, TurnOn: false } && e16.Phase == Phase.Playing, "asked again: offers to turn it off");
+        await e16.AnswerAsync(e16.Offer!, Reply.Yes); Check(e16.Phase == Phase.Idle && Count("TestGame.exe") == 1, "yes turns it off and leaves the game open");
+        await CloseGame(); e16.StopWatching();
+
+        Console.WriteLine("Turning the TV on");
+        (Engine, FakeDesktop, FakeTv) MakeTv(string name, int wakes, Action<Config>? set = null)
+        {
+            var (st, _, d) = Make(name, c => { c.Settings.TvMac = "AA:BB:CC:DD:EE:FF"; c.Settings.TvName = "TV"; c.Settings.TvScreenId = "tv"; set?.Invoke(c); });
+            var t = new FakeTv(d, wakes); d.TvOn = false;
+            return (new Engine(st, d, null, t) { TvPatience = TimeSpan.FromSeconds(3) }, d, t);
+        }
+        var (e18, d18, tv18) = MakeTv("tvwake", 2);
+        await e18.StartAsync(null, false);
+        Check(tv18.Mac == "AA:BB:CC:DD:EE:FF" && d18.Calls.Contains("switch tv True") && e18.Session!.Notes.Count == 0, "a TV that's off is turned on first, then the picture switches"); await e18.EndAsync();
+        var (e19, d19, tv19) = MakeTv("tvdead", 999); await e19.StartAsync(null, false);
+        Check(d19.Calls.Count == 0 && e19.Session!.Notes.Any(n => n.Contains("wasn't connected")), "a TV that never comes on: your screens stay as they were, with a note"); await e19.EndAsync();
+        var (e20, d20, tv20) = MakeTv("tvother", 1, c => c.Settings.TvScreenId = "mon"); await e20.StartAsync(null, false);
+        Check(tv20.Wakes == 0, "a TV that isn't the play screen is left alone"); await e20.EndAsync();
+        var (e21, d21, tv21) = MakeTv("tvleave", 1); await e21.StartAsync(new GameEntry { Name = "x", Screen = "leave" }, false); Check(tv21.Wakes == 0, "also when the game doesn't switch screens"); await e21.EndAsync();
+        var (e22, d22, tv22) = MakeTv("tvmute", 1); tv22.Mute = true; d22.TvOn = true;
+        await e22.StartAsync(null, false); await e22.EndAsync(); var quick = Stopwatch.StartNew(); await e22.StartAsync(null, false);
+        Check(quick.ElapsedMilliseconds < 2500 && d22.Calls.Count(c => c == "switch tv True") == 2, $"a TV that's on but never answers is only waited for once ({quick.ElapsedMilliseconds} ms the second time)"); await e22.EndAsync();
+        var (e23, d23, tv23) = MakeTv("tvtest", 2); Check((await e23.TryScreenAsync(1)).StartsWith("The test worked") && d23.Calls.Contains("restore saved"), "Test screen turns the TV on too");
+        Check(Tv.TidyMac(" aa-bb-cc-dd-ee-0f ") == "AA:BB:CC:DD:EE:0F" && Tv.TidyMac("aabbccddee0f") == "AA:BB:CC:DD:EE:0F" && Tv.TidyMac("AA:BB:CC") == null && Tv.TidyMac("FF:FF:FF:FF:FF:FF") == null && Tv.TidyMac("GG:BB:CC:DD:EE:FF") == null, "MAC addresses are tidied, and wrong ones refused");
+        var wake = Tv.Packet("AA:BB:CC:DD:EE:0F"); Check(wake.Length == 102 && wake[..6].All(b => b == 0xFF) && wake[6..12].SequenceEqual(new byte[] { 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x0F }) && wake[96..].SequenceEqual(wake[6..12]), "the wake message has the standard shape");
+        Check(Tv.Describe("<root xmlns='urn:x'><device><friendlyName>[LG] webOS TV</friendlyName><manufacturer>LG</manufacturer></device></root>") == ("[LG] webOS TV", true) && !Tv.Describe("<root><friendlyName>Kitchen speaker</friendlyName></root>").IsTv, "TVs are told from speakers");
+        var refused = false; try { Tv.Describe("<!DOCTYPE a [<!ENTITY b 'c'>]><a><friendlyName>&b;</friendlyName></a>"); } catch (System.Xml.XmlException) { refused = true; } Check(refused, "a device can't feed it tricky XML");
+
+        Console.WriteLine("New versions");
+        Check(Updates.Parse("v1.2.0") == new Version(1, 2, 0) && Updates.Parse("1.10") == new Version(1, 10, 0) && Updates.Parse("nightly") == null && Updates.Parse(null) == null, "version numbers are read");
+        Check(!Updates.IsNewer($"v{Updates.Mine}") && !Updates.IsNewer("v0.9.0") && Updates.IsNewer("v99.0.0") && !Updates.IsNewer("junk"), $"newer means newer than {Updates.Mine}");
+        var now = DateTime.Now; var us = new Settings();
+        Check(!Updates.Due(us, now), "never checks before you've said yes");
+        us.CheckUpdates = false; Check(!Updates.Due(us, now), "or after you've said no");
+        us.CheckUpdates = true; Check(Updates.Due(us, now), "checks once you've said yes"); us.LastUpdateCheck = now.AddHours(-5); Check(!Updates.Due(us, now) && Updates.Due(us, now.AddHours(20)), "then once a day");
+        var (s24, e24, _) = Make("updates", c => c.Games.Add(Game())); var vm24 = new MainVM(s24, e24);
+        Check(vm24.HasBanner && vm24.BannerYes == "Check daily", "Home asks about it once");
+        s24.Config.Settings.CheckUpdates = true; Check(!vm24.HasBanner, "the question goes away once answered");
+        s24.Config.Settings.LatestVersion = "99.0.0"; Check(vm24.HasBanner && vm24.BannerTitle.Contains("99.0.0"), "a new version shows on Home");
+        s24.Config.Settings.SkippedVersion = "99.0.0"; Check(!vm24.HasBanner, "and can be skipped");
+    }
+
+    static (Store, Engine, FakeSpotter) MakeAsk(string name, Action<Config> set)
+    {
+        var (st, _, d) = Make(name, set); var sp = new FakeSpotter();
+        return (st, new Engine(st, d, sp) { Poll = TimeSpan.FromMilliseconds(120), ReopenGapMs = 20, DoneAfter = TimeSpan.FromSeconds(1.5) }, sp);
+    }
+    static async Task CloseGame() { foreach (var p in Find("TestGame.exe")) p.Kill(); await Until(() => Count("TestGame.exe") == 0); }
 
     /// <summary>Read-only look at the real PC: screens, whether Windows accepts the switch, sound outputs and installed games.</summary>
     static void Look()
@@ -324,6 +423,21 @@ static class Tests
         Console.WriteLine($"snapshot {c.Elapsed.TotalMilliseconds / 20:0.00} ms");
         foreach (var a in AppControl.Scan().OrderByDescending(a => a.Memory))
             Console.WriteLine($"{a.Memory >> 20,5} MB {a.Pids.Count,3} {(a.NeedsAdmin ? "admin" : "     ")} {(a.HasWindow ? "win" : "   ")} {a.Exe,-34} {Catalog.Find(a.Exe)?.Advice}");
+    }
+
+    /// <summary>Read-only look at the real controllers, the TVs on the network, and GitHub's answer. Nothing is woken or changed.</summary>
+    static void Real()
+    {
+        using (var pads = new Pads())
+        {
+            var c = Stopwatch.StartNew(); for (var i = 0; i < 15; i++) { pads.Look(); Thread.Sleep(100); }
+            Console.WriteLine($"controllers: {pads.Describe()} | asks to hold \"{pads.Buttons}\"");
+            c.Restart(); for (var i = 0; i < 100; i++) pads.Look(); Console.WriteLine($"one look costs {c.Elapsed.TotalMilliseconds / 100:0.000} ms");
+        }
+        var found = Tv.FindAsync().GetAwaiter().GetResult();
+        Console.WriteLine($"devices found: {found.Count}");
+        foreach (var t in found) Console.WriteLine($"  {t.Name}, has address {t.Mac != ""}, answers {new Tv().Answers(t.Mac, t.Address)}, found again without its address {new Tv().Answers(t.Mac, "")}");
+        Console.WriteLine($"newest on GitHub: {Updates.LatestAsync().GetAwaiter().GetResult() ?? "no answer"}, this one: {Updates.Mine}");
     }
 
     static void Pump(int ms)
@@ -388,20 +502,36 @@ static class Tests
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         var app = new App(); app.InitializeComponent();
-        var (store, _, d) = Make("popups", c => { for (var i = 0; i < 6; i++) c.Apps.Add(new AppRule { Exe = $"example{i}.exe", Action = AppAction.Close }); });
+        var (store, _, d) = Make("popups", c => { for (var i = 0; i < 6; i++) c.Apps.Add(new AppRule { Exe = $"example{i}.exe", Name = $"Example {i + 1}", Action = AppAction.Close }); });
         var engine = new Engine(store, d);
         var game = new GameEntry { Name = "Harbor Lights", ExePath = Path.Combine(dir, "TestGame.exe") };
         var long_ = new GameEntry { Name = "The Extremely Long Adventures of the Lighthouse Keeper: Definitive Edition", ExePath = "" };
         var n = 0;
-        foreach (var s in new[] { new Suggestion(true, game, IsNew: true), new Suggestion(true, long_), new Suggestion(false, game, AwayMinutes: 10), new Suggestion(false, null, AwayMinutes: 10) })
+        foreach (var s in new[] { new Suggestion(true, game, IsNew: true), new Suggestion(true, long_), new Suggestion(false, game, AwayMinutes: 10), new Suggestion(false, null, AwayMinutes: 10), new Suggestion(true, null, ByHand: true), new Suggestion(false, null, ByHand: true) })
         {
-            var p = new Popup(s, engine, "Ctrl+Alt+G") { WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
+            var p = new Popup(s, engine, "Ctrl+Alt+G", n >= 3 ? "Create and Options" : "") { WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
             p.Show(); Snap(p, "popup" + ++n); p.Close();
         }
         var w = new MainWindow(app, store, engine) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowActivated = false, ShowInTaskbar = false };
         w.Show(); Pump(1500); w.Tabs.SelectedIndex = 3; Pump(500);
         w.UpdateLayout(); Snap(w, "settings");
+        ((System.Windows.Controls.ScrollViewer?)Inside<System.Windows.Controls.ScrollViewer>(w.Tabs))?.ScrollToEnd(); Snap(w, "settings-end");
+        store.Config.Settings.ScreenId = "tv"; store.Config.Settings.ScreenName = "Living room TV";
+        w.ViewModel.AddGames([new GameEntry { Name = "Harbor Lights", ExePath = @"C:\Games\h\h.exe" }]);
+        w.Tabs.SelectedIndex = 0; Snap(w, "banner-ask");
+        store.Config.Settings.CheckUpdates = true; store.Config.Settings.LatestVersion = "1.9.0"; w.ViewModel.RaiseAll(); Snap(w, "banner-new");
+        typeof(MainWindow).GetMethod("OpenSheet", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(w, ["Find your TV", "Turn your TV on and make sure it's on the same network as this PC."]); w.ShowTvs([new("[LG] webOS TV", "192.168.1.20", "AA:BB:CC:DD:EE:FF"), new("Kitchen speaker", "192.168.1.31", "AA:BB:CC:DD:EE:F0")]); w.Sheet.Visibility = Visibility.Visible; Snap(w, "tv-pick");
+        store.Config.Settings.TvName = "[LG] webOS TV"; store.Config.Settings.TvMac = "AA:BB:CC:DD:EE:FF"; w.ShowTv(); Snap(w, "tv-set");
+        var g = w.ViewModel.Games[0]; w.ViewModel.RefreshApps().ContinueWith(_ => { }); Pump(3000);
+        w.ViewModel.SetGameApp(g.Entry, w.ViewModel.AllApps[0], AppAction.Freeze); w.ShowGameApps(g); Snap(w, "game-apps");
+        w.Sheet.Visibility = Visibility.Collapsed; w.Tabs.SelectedIndex = 1; Snap(w, "games");
         Environment.Exit(0);
+    }
+
+    static T? Inside<T>(DependencyObject o) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(o); i++) { var c = VisualTreeHelper.GetChild(o, i); if ((c as T ?? Inside<T>(c)) is { } hit) return hit; }
+        return null;
     }
 
     /// <summary>Draws the readme picture with invented games and screens, so nothing from the PC it runs on is in it.</summary>
@@ -438,7 +568,7 @@ static class Tests
             using (var fs = File.Create(file)) enc.Save(fs);
             store.Config.Games.Add(new GameEntry { Name = g.Name, ExePath = $@"C:\Games\{g.Name}\game.exe", Cover = file });
         }
-        store.Config.Settings.ScreenId = "tv"; store.Config.Settings.ScreenName = "Living room TV";
+        store.Config.Settings.ScreenId = "tv"; store.Config.Settings.ScreenName = "Living room TV"; store.Config.Settings.CheckUpdates = false;
         for (var i = 1; i <= 6; i++) store.Config.Apps.Add(new AppRule { Exe = $"example{i}.exe", Name = $"Example {i}", Action = AppAction.Close });
         var fake = new FakeDesktop();
         var w = new MainWindow(app, store, new Engine(store, fake)) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowActivated = false, ShowInTaskbar = false };

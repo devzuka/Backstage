@@ -41,7 +41,7 @@ public sealed class RealDesktop(Action<Action> onUi) : IDesktop
 }
 
 /// <summary>Watches for games, sets the PC up when one starts, and puts everything back afterwards.</summary>
-public sealed class Engine(Store store, IDesktop desktop, ISpotter? spotter = null)
+public sealed class Engine(Store store, IDesktop desktop, ISpotter? spotter = null, ITv? tv = null)
 {
     static readonly Guid HighPerformance = new("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
 
@@ -60,11 +60,13 @@ public sealed class Engine(Store store, IDesktop desktop, ISpotter? spotter = nu
     volatile bool awaitingLaunch;
     DateTime launchDeadline, lastSeen, screenMissingSince;
     int appsPutAway;
+    bool tvSilent; // the TV was waited for in vain while Windows could see it, so there is no point waiting again
 
     public TimeSpan Poll { get; init; } = TimeSpan.FromSeconds(2);
     public TimeSpan LaunchPatience { get; init; } = TimeSpan.FromMinutes(4);
     public int ReopenGapMs { get; init; } = 600;
     public TimeSpan DoneAfter { get; init; } = TimeSpan.FromMinutes(10);
+    public TimeSpan TvPatience { get; init; } = TimeSpan.FromSeconds(20);
 
     public Phase Phase { get; private set; }
     public SessionRecord? Session { get; private set; }
@@ -131,10 +133,11 @@ public sealed class Engine(Store store, IDesktop desktop, ISpotter? spotter = nu
 
         if (Phase == Phase.Idle)
         {
-            if (Offer is { } open && !IsRunning(open.Exe, snapshot)) SetOffer(null); // closed before the question was answered
+            if (Offer is { ByHand: false } open && !IsRunning(open.Exe, snapshot)) SetOffer(null); // closed before the question was answered
             GameEntry? next = null;
             if (!Config.Settings.Paused)
                 lock (ignoreUntilClosed) next = running.Keys.FirstOrDefault(g => g.Enabled && !ignoreUntilClosed.Contains(g.Id) && !Declined(g.ExePath));
+            if (Offer is { ByHand: true }) return;
             if (next == null) { LookForOthers(snapshot); return; }
             if (Config.Settings.AskFirst || openAtStart.Contains(next.Id)) SetOffer(new(true, next));
             else await StartAsync(next, launch: false);
@@ -213,16 +216,31 @@ public sealed class Engine(Store store, IDesktop desktop, ISpotter? spotter = nu
     /// <summary>Asks about turning game mode off after a while without a game in front. It never turns off by itself, because a wrong guess would interrupt someone's game.</summary>
     void CheckIfDone(GameEntry? game, bool away)
     {
+        if (Offer is { ByHand: true }) return;
         if (spotter == null || keepOn || !Config.Settings.AskWhenDone || !away) { awaySince = default; SetOffer(null); return; }
         if (awaySince == default) awaySince = DateTime.UtcNow;
         var gone = DateTime.UtcNow - awaySince;
         if (gone >= awayWait) SetOffer(new(false, game, AwayMinutes: Math.Max(1, (int)gone.TotalMinutes)));
     }
 
+    /// <summary>Brings up the question that fits the moment. A controller can do this by accident, so nothing changes until it's answered.</summary>
+    public void AskByHand()
+    {
+        if (Offer != null) return;
+        if (Phase == Phase.Idle) SetOffer(new(true, RunningGames(Proc.Snapshot()).Keys.FirstOrDefault(g => g.Enabled), ByHand: true));
+        else if (Phase == Phase.Playing) SetOffer(new(false, null, ByHand: true));
+    }
+
     public async Task AnswerAsync(Suggestion asked, Reply reply)
     {
         if (!ReferenceEquals(asked, Offer)) return; // already answered or withdrawn
         SetOffer(null);
+        if (asked.ByHand)
+        {
+            if (reply != Reply.Yes) return;
+            if (asked.TurnOn) await StartAsync(asked.Game, launch: false); else await EndAsync();
+            return;
+        }
         if (!asked.TurnOn)
         {
             if (reply == Reply.Yes) await EndAsync();
@@ -259,12 +277,29 @@ public sealed class Engine(Store store, IDesktop desktop, ISpotter? spotter = nu
 
     // ---- Planning ----
 
+    /// <summary>What happens to which app for this game: the Apps page, with the game's own differences on top.</summary>
+    public List<AppRule> RulesFor(GameEntry? game)
+    {
+        if (game is { HandleApps: false }) return new();
+        lock (Config)
+        {
+            var rules = Config.Apps.ToList();
+            foreach (var own in game?.Apps ?? [])
+            {
+                var usual = rules.FirstOrDefault(r => r.Exe.Equals(own.Exe, StringComparison.OrdinalIgnoreCase));
+                if (usual != null) rules.Remove(usual);
+                rules.Add(new AppRule { Exe = own.Exe, Name = own.Name, Path = own.Path, Action = own.Action, Force = usual?.Force ?? false });
+            }
+            return rules.Where(r => r.Action != AppAction.Leave).ToList();
+        }
+    }
+
     public sealed record PlannedApp(AppRule Rule, RunningApp App, string? Skip);
 
     public List<PlannedApp> PlanApps(GameEntry? game, HashSet<int> keep)
     {
-        if (game is { HandleApps: false }) return new();
-        AppRule[] rules; lock (Config) rules = Config.Apps.Where(a => a.Action != AppAction.Leave).ToArray();
+        var rules = RulesFor(game);
+        if (rules.Count == 0) return new();
         var running = AppControl.Scan().ToDictionary(a => a.Exe, StringComparer.OrdinalIgnoreCase);
         return rules.Where(r => running.ContainsKey(r.Exe)).Select(r =>
         {
@@ -295,12 +330,11 @@ public sealed class Engine(Store store, IDesktop desktop, ISpotter? spotter = nu
     }
 
     /// <summary>The name of the screen this game would switch to, or null if screens stay as they are.</summary>
-    public string? PlayScreenName(GameEntry game)
+    public string? PlayScreenName(GameEntry? game)
     {
         try { return ScreenFor(game, desktop.Screens())?.Name; }
         catch (InvalidOperationException e) { Log.Write(e); return null; }
     }
-    public int RuleCount { get { lock (Config) return Config.Apps.Count(a => a.Action != AppAction.Leave); } }
 
     public AudioOutput? SoundFor(ScreenInfo? screen)
     {
@@ -351,10 +385,39 @@ public sealed class Engine(Store store, IDesktop desktop, ISpotter? spotter = nu
         finally { gate.Release(); }
     }
 
+    /// <summary>
+    /// Turns the TV on if it was set up for that, and gives it time to appear. If it never answers, setup carries on as it
+    /// would without this, because a TV can be on and still not answer.
+    /// </summary>
+    void WakeTv(GameEntry? game)
+    {
+        var cfg = Config.Settings;
+        if (tv == null || cfg.TvMac == "" || game?.Screen == "leave") return;
+        if (cfg.ScreenMode == ScreenMode.Leave && string.IsNullOrEmpty(game?.Screen)) return;
+        var id = string.IsNullOrEmpty(game?.Screen) ? cfg.ScreenId : game.Screen;
+        if (id != cfg.TvScreenId) return;
+        bool Listed() => desktop.Screens().Any(s => s.Id == id);
+
+        var on = tv.Answers(cfg.TvMac, cfg.TvAddress);
+        tv.Wake(cfg.TvMac, cfg.TvAddress); // some TVs answer while they're on standby, and waking one that's on does nothing
+        if (on) tvSilent = false;
+        if ((on || tvSilent) && Listed()) return;
+        Say($"Turning on {cfg.TvName}");
+        for (var until = DateTime.UtcNow + TvPatience; DateTime.UtcNow < until;)
+        {
+            Thread.Sleep(700);
+            if (tv.Answers(cfg.TvMac, cfg.TvAddress) && Listed()) return;
+            tv.Wake(cfg.TvMac, cfg.TvAddress);
+        }
+        tvSilent = Listed();
+    }
+
     void SetUp(GameEntry? game)
     {
         var cfg = Config.Settings; var s = Session!;
         Try("keep the screen awake", () => { if (cfg.KeepAwake) desktop.KeepAwake(true); });
+
+        Try("turn on the TV", () => WakeTv(game));
 
         ScreenInfo? screen = null;
         Try("switch screens", () =>
@@ -596,10 +659,15 @@ public sealed class Engine(Store store, IDesktop desktop, ISpotter? spotter = nu
         try
         {
             if (Phase != Phase.Idle) return "Game mode is already on.";
-            var screen = ScreenFor(null, desktop.Screens());
-            if (screen == null) return "Choose a screen to play on first.";
             Phase = Phase.Starting;
             var s = Session = new SessionRecord { StartedAt = DateTime.Now, BootTime = BootTime(), GameName = "Screen test" };
+            await Task.Run(() => Try("turn on the TV", () => WakeTv(null)));
+            var screen = ScreenFor(null, desktop.Screens());
+            if (screen == null)
+            {
+                store.ClearSession(); Session = null; Phase = Phase.Idle; Say("");
+                return Config.Settings.ScreenId == "" || Config.Settings.ScreenMode == ScreenMode.Leave ? "Choose a screen to play on first." : $"{Config.Settings.ScreenName} isn't connected. Turn it on and try again.";
+            }
             await Task.Run(() =>
             {
                 Say($"Testing {screen.Name}");
